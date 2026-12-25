@@ -3,7 +3,9 @@ const STATIC_ASSETS = ['/vite.svg'];
 let HEARTBEAT_TOKEN = '';
 let HEARTBEAT_INTERVAL = null;
 
-const NOTIF_ICON_DATA_URI = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect width="192" height="192" rx="32" fill="#3A7BFF"/><text x="96" y="132" text-anchor="middle" fill="white" font-size="108" font-weight="800" font-family="sans-serif">E</text></svg>');
+// Use a real hosted PNG — SVG icons (incl. data: URIs) are silently dropped by
+// Firefox's native OS notification center, so notifications never appear.
+const NOTIF_ICON = '/icon-192.png';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -114,7 +116,7 @@ self.addEventListener('push', (event) => {
       }
     }
 
-    const baseOptions = { body, icon: NOTIF_ICON_DATA_URI, data: extraData };
+    const baseOptions = { body, icon: NOTIF_ICON, data: extraData };
     if (tag) baseOptions.tag = tag;
     if (callType && callerId) {
       if (!baseOptions.tag) baseOptions.tag = `call-${callerId}`;
@@ -133,7 +135,7 @@ self.addEventListener('push', (event) => {
 
     if (!shown) {
       try {
-        await self.registration.showNotification(title, { body, icon: NOTIF_ICON_DATA_URI });
+        await self.registration.showNotification(title, { body, icon: NOTIF_ICON });
         shown = true;
         console.log('[SW] showNotification OK (minimal with data URI icon)');
       } catch (err2) {
@@ -217,7 +219,7 @@ self.addEventListener('message', (event) => {
   if (data?.type === 'show-notification') {
     self.registration.showNotification(event.data.title, {
       body: event.data.body,
-      icon: event.data.icon || NOTIF_ICON_DATA_URI,
+      icon: event.data.icon || NOTIF_ICON,
       tag: event.data.tag,
       data: event.data.data || {},
     });

@@ -26,3 +26,10 @@ supabase/.temp/
 
 ssh-key-2026-07-19.key
 ssh-key-2026-07-19.key.pub
+
+/uploads/
+*.log
+*.bak*
+client/dist.bak*/
+client/dist.old/
+server/dist.bak*/

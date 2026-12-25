@@ -1,15 +1,16 @@
 import pg, { PoolClient, QueryResult, QueryResultRow } from 'pg';
+import { setDefaultResultOrder } from 'dns';
 
 
 
 
+
+
+setDefaultResultOrder('ipv4first');
 
 export const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
   max: 10,
-  
-  
-  
   idleTimeoutMillis: 30_000,
 });
 

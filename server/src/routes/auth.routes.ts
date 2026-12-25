@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import rateLimit from 'express-rate-limit';
 import {
   registerUser,
   loginUser,
@@ -8,11 +9,29 @@ import {
   comparePassword,
   startForgotPassword,
   completeForgotPassword,
+  setPasswordResetCode,
+  resetPasswordWithCode,
+  verifyResetCode,
 } from '../auth.js';
 import { fetchOne } from '../db.js';
+import { sendPasswordResetCode } from '../email.js';
 import { isUserConnected } from '../socket.js';
+import { checkAccountLock, recordAccountFailure, clearAccountFailures, getRequestIp } from '../rate-limit.js';
+import { env } from '../env.js';
+import { isDeliverableEmail, isValidEmailFormat } from '../validateEmail.js';
 
 const router = Router();
+
+
+
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many attempts. Try again later.' },
+});
 
 
 function getDeviceIdFromRequest(req: Request): string {
@@ -32,15 +51,19 @@ function getUserAgentFromRequest(req: Request): string {
 }
 
 
-router.post('/register', async (req: Request, res: Response) => {
-  const { username, password } = req.body || {};
+router.post('/register', authLimiter, async (req: Request, res: Response) => {
+  const { username, password, email, recaptcha_token } = req.body || {};
 
   if (!username || !password) {
     res.status(400).json({ error: 'Username and password required' });
     return;
   }
-  if (!/^.{3,20}$/.test(username)) {
-    res.status(400).json({ error: 'Username must be 3-20 characters' });
+  if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) {
+    res.status(400).json({ error: 'Username must be 3-20 characters (letters, numbers, underscores only)' });
+    return;
+  }
+  if (username.toLowerCase().includes('echoza')) {
+    res.status(400).json({ error: 'That username is reserved' });
     return;
   }
   if (password.length < 8) {
@@ -48,10 +71,44 @@ router.post('/register', async (req: Request, res: Response) => {
     return;
   }
 
+  const cleanEmail = (email || '').trim();
+  if (cleanEmail) {
+    if (!isValidEmailFormat(cleanEmail)) {
+      res.status(400).json({ error: 'Please enter a valid email address' });
+      return;
+    }
+    const emailCheck = await isDeliverableEmail(cleanEmail);
+    if (!emailCheck.ok) {
+      res.status(400).json({ error: `The domain "${emailCheck.domain || cleanEmail.split('@')[1]}" doesn't look like a real email domain. Check for typos and try again.` });
+      return;
+    }
+  }
+
+  if (env.RECAPTCHA_SECRET_KEY) {
+    if (!recaptcha_token || typeof recaptcha_token !== 'string') {
+      res.status(400).json({ error: 'CAPTCHA verification required' });
+      return;
+    }
+    try {
+      const verifyUrl = `https://www.google.com/recaptcha/api/siteverify?secret=${encodeURIComponent(env.RECAPTCHA_SECRET_KEY)}&response=${encodeURIComponent(recaptcha_token)}`;
+      const vRes = await fetch(verifyUrl, { method: 'POST' });
+      const vData = await vRes.json() as { success: boolean; 'error-codes'?: string[] };
+      if (!vData.success) {
+        console.warn('[reCAPTCHA] verify failed:', { success: vData.success, errors: vData['error-codes'] });
+        res.status(400).json({ error: 'CAPTCHA verification failed. Please try again.' });
+        return;
+      }
+    } catch {
+      res.status(400).json({ error: 'CAPTCHA verification failed. Please try again.' });
+      return;
+    }
+  }
+
   try {
     const result = await registerUser(
       username,
       password,
+      email || '',
       getDeviceIdFromRequest(req),
       getUserAgentFromRequest(req),
     );
@@ -67,6 +124,8 @@ router.post('/register', async (req: Request, res: Response) => {
     const msg = (err?.message || 'Registration failed').toString();
     if (err?.code === 'USERNAME_TAKEN' || msg.toLowerCase().includes('already taken')) {
       res.status(409).json({ error: 'Username already taken' });
+    } else if (err?.code === 'PASSWORD_TAKEN') {
+      res.status(409).json({ error: 'Password already in use. Please choose a different password.' });
     } else {
       res.status(500).json({ error: msg });
     }
@@ -74,11 +133,37 @@ router.post('/register', async (req: Request, res: Response) => {
 });
 
 
-router.post('/login', async (req: Request, res: Response) => {
-  const { username, password } = req.body || {};
+router.post('/login', authLimiter, async (req: Request, res: Response) => {
+  const { username, password, recaptcha_v3_token } = req.body || {};
   if (!username || !password) {
     res.status(400).json({ error: 'Username and password required' });
     return;
+  }
+  const ip = getRequestIp(req);
+  const lock = checkAccountLock(username, ip);
+  if (lock.locked) {
+    res.status(429).json({ error: 'Too many failed attempts. Try again later.' });
+    return;
+  }
+
+  if (env.RECAPTCHA_V3_SECRET_KEY) {
+    if (!recaptcha_v3_token || typeof recaptcha_v3_token !== 'string') {
+      console.warn('[reCAPTCHA v3] token missing from client (likely blocked script / slow PWA load); failing open');
+    } else {
+      try {
+        const verifyUrl = `https://www.google.com/recaptcha/api/siteverify?secret=${encodeURIComponent(env.RECAPTCHA_V3_SECRET_KEY)}&response=${encodeURIComponent(recaptcha_v3_token)}`;
+        const vRes = await fetch(verifyUrl, { method: 'POST' });
+        const vData = await vRes.json() as { success: boolean; score?: number; action?: string; 'error-codes'?: string[] };
+        if (!vData.success || (vData.score != null && vData.score < 0.5)) {
+          console.warn('[reCAPTCHA v3] verify failed:', { success: vData.success, score: vData.score, errors: vData['error-codes'] });
+          res.status(400).json({ error: 'CAPTCHA verification failed. Please try again.' });
+          return;
+        }
+      } catch {
+        res.status(400).json({ error: 'CAPTCHA verification failed. Please try again.' });
+        return;
+      }
+    }
   }
 
   try {
@@ -88,6 +173,7 @@ router.post('/login', async (req: Request, res: Response) => {
       getDeviceIdFromRequest(req),
       getUserAgentFromRequest(req),
     );
+    clearAccountFailures(username, ip);
     res.json({
       token: result.access_token,
       refresh_token: result.refresh_token,
@@ -97,6 +183,11 @@ router.post('/login', async (req: Request, res: Response) => {
     
     
     const msg = (err?.message || 'Invalid credentials').toString();
+    const lockState = recordAccountFailure(username, ip);
+    if (lockState.locked) {
+      res.status(429).json({ error: 'Too many failed attempts. Locked for 15 minutes.' });
+      return;
+    }
     res.status(401).json({ error: msg });
   }
 });
@@ -115,8 +206,8 @@ router.get('/me', async (req: Request, res: Response) => {
     return;
   }
 
-  const profile = await fetchOne<{ id: string; username: string; avatar: string }>(
-    `SELECT id, username, avatar FROM profiles WHERE id = $1`,
+  const profile = await fetchOne<{ id: string; username: string; avatar: string; email: string | null }>(
+    `SELECT id, username, avatar, email FROM profiles WHERE id = $1`,
     [decoded.userId],
   );
 
@@ -235,7 +326,7 @@ router.post('/refresh', async (req: Request, res: Response) => {
 
 
 
-router.post('/forgot-password/start', async (req: Request, res: Response) => {
+router.post('/forgot-password/start', authLimiter, async (req: Request, res: Response) => {
   const { username } = req.body || {};
   const deviceId = getDeviceIdFromRequest(req);
 
@@ -279,7 +370,7 @@ router.post('/forgot-password/start', async (req: Request, res: Response) => {
 
 
 
-router.post('/forgot-password/change', async (req: Request, res: Response) => {
+router.post('/forgot-password/change', authLimiter, async (req: Request, res: Response) => {
   const { challenge, new_password } = req.body || {};
   const deviceId = getDeviceIdFromRequest(req);
 
@@ -307,6 +398,106 @@ router.post('/forgot-password/change', async (req: Request, res: Response) => {
   } catch (err: any) {
     console.error('[Auth] forgot-password/change error:', err);
     res.status(500).json({ error: 'Forgot-password change failed' });
+  }
+});
+
+router.post('/forgot-password/send-code', authLimiter, async (req: Request, res: Response) => {
+  const { username } = req.body || {};
+  if (!username || typeof username !== 'string') {
+    res.status(400).json({ error: 'Username required' });
+    return;
+  }
+
+  const maskEmail = (email: string) => {
+    const at = email.indexOf('@');
+    if (at <= 1) return email[0] + '***' + email.slice(at);
+    const local = email.slice(0, at);
+    const domain = email.slice(at + 1);
+    const dotIdx = domain.lastIndexOf('.');
+    const domainName = dotIdx > 0 ? domain.slice(0, dotIdx) : domain;
+    const tld = dotIdx > 0 ? domain.slice(dotIdx) : '';
+    return local[0] + '***' + '@' + domainName[0] + '***' + tld;
+  };
+
+  try {
+    const profile = await fetchOne<{ id: string; username: string; email: string | null }>(
+      `SELECT id, username, email FROM profiles WHERE LOWER(username) = LOWER($1)`,
+      [username.trim()],
+    );
+    if (!profile) {
+      res.json({ success: true, message: 'If that account exists with an email, a code was sent.' });
+      return;
+    }
+    if (!profile.email) {
+      res.json({ success: false, reason: 'no_email', message: 'No email is attached to this account. Contact the admin for help.' });
+      return;
+    }
+
+    const { plainCode } = await setPasswordResetCode(profile.id);
+    const sent = await sendPasswordResetCode(profile.email, profile.username, plainCode);
+    if (!sent) {
+      res.status(500).json({ error: 'Failed to send email. Please try again.' });
+      return;
+    }
+    res.json({ success: true, emailMasked: profile.email, message: 'Code sent.' });
+  } catch (err: any) {
+    console.error('[Auth] forgot-password/send-code error:', err);
+    res.status(500).json({ error: 'Failed to send reset code' });
+  }
+});
+
+router.post('/forgot-password/verify-code', authLimiter, async (req: Request, reqRes: Response) => {
+  const { username, code, new_password } = (req.body || {}) as { username?: string; code?: string; new_password?: string; verify_only?: boolean };
+  const verifyOnly = req.body?.verify_only === true;
+  const res = reqRes;
+  if (!username) {
+    res.status(400).json({ error: 'Username required' });
+    return;
+  }
+  if (!verifyOnly) {
+    if (!code || !new_password) {
+      res.status(400).json({ error: 'Username, code, and new password required' });
+      return;
+    }
+    if (typeof new_password !== 'string' || new_password.length < 8) {
+      res.status(400).json({ error: 'Password must be at least 8 characters' });
+      return;
+    }
+  }
+
+  try {
+    const profile = await fetchOne<{ id: string }>(
+      `SELECT id FROM profiles WHERE LOWER(username) = LOWER($1)`,
+      [username.trim()],
+    );
+    if (!profile) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+
+    if (verifyOnly) {
+      const ok = await verifyResetCode(profile.id, (code || '').trim());
+      if (!ok) {
+        res.status(400).json({ error: 'invalid_or_expired_code' });
+        return;
+      }
+      res.json({ success: true });
+      return;
+    }
+
+    const result = await resetPasswordWithCode(profile.id, code as string, new_password as string);
+    if (!result.ok) {
+      res.status(400).json({ error: result.reason === 'invalid_or_expired_code' ? 'Invalid or expired code' : 'Could not reset password' });
+      return;
+    }
+    res.json({
+      token: result.access,
+      refresh_token: result.refresh,
+      user: result.user,
+    });
+  } catch (err: any) {
+    console.error('[Auth] forgot-password/verify-code error:', err);
+    res.status(500).json({ error: 'Password reset failed' });
   }
 });
 

@@ -30,7 +30,7 @@ export async function runInactivityNotifySweep(): Promise<number> {
     const results = await sendPushNotification(
       cand.id,
       SYSTEM_ACCOUNT_USERNAME,
-      "You haven't been on Echoza in a while — your friends miss you! Come say hi.",
+      "You haven't been on Echoza in a while. Your friends miss you! Come say hi.",
       '/',
       undefined,
       { tag: 'echoza-inactive' },
