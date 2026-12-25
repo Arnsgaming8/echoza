@@ -65,7 +65,7 @@ export default function DbPausedOverlay({ children }: { children: React.ReactNod
           notified = true;
           new Notification('Echoza — Database Paused', {
             body: 'Please contact the Developer: 319-359-5613',
-            icon: '/vite.svg',
+            icon: '/icon-192.png',
           });
         }
       } catch {

@@ -17,8 +17,8 @@ router.get('/me', async (req: Request, res: Response) => {
     res.status(401).json({ error: 'Invalid token' });
     return;
   }
-  const profile = await fetchAll<{ id: string; username: string; avatar: string }>(
-    `SELECT id, username, avatar FROM profiles WHERE id = $1`,
+  const profile = await fetchAll<{ id: string; username: string; avatar: string; email: string | null }>(
+    `SELECT id, username, avatar, email FROM profiles WHERE id = $1`,
     [decoded.userId],
   );
   if (profile[0]) {

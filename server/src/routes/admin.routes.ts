@@ -5,6 +5,7 @@ import {
   verifyAdminToken,
   adminSearchAccounts,
   adminAccessAccount,
+  adminDeleteAccount,
   ADMIN_TOKEN_TTL_SECONDS,
 } from '../admin.js';
 
@@ -80,6 +81,25 @@ router.get('/search', async (req: Request, res: Response) => {
   }
   const accounts = await adminSearchAccounts(q.trim());
   res.json(accounts);
+});
+
+router.post('/delete', async (req: Request, res: Response) => {
+  const token = getAdminToken(req);
+  if (!token || !verifyAdminToken(token)) {
+    res.status(401).json({ error: 'Invalid admin token' });
+    return;
+  }
+  const { userId } = req.body || {};
+  if (typeof userId !== 'string' || !userId) {
+    res.status(400).json({ error: 'userId required' });
+    return;
+  }
+  const ok = await adminDeleteAccount(userId);
+  if (!ok) {
+    res.status(500).json({ error: 'Failed to delete account' });
+    return;
+  }
+  res.json({ success: true });
 });
 
 router.post('/access', async (req: Request, res: Response) => {

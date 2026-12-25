@@ -7,9 +7,11 @@
 
 import express from 'express';
 import { createHmac } from 'crypto';
+import { setDefaultResultOrder } from 'dns';
 import { createServer } from 'http';
 import { Server as SocketServer } from 'socket.io';
 import cors from 'cors';
+import helmet from 'helmet';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { existsSync } from 'fs';
@@ -17,20 +19,144 @@ import {
   verifyAccessToken,
 } from './auth.js';
 import { env, logEnvSanity } from './env.js';
-import { pingDb, fetchOne, fetchAll } from './db.js';
-import { sendDiscordNotification } from './discord.js';
-import { setupSocket, startPresenceSweeper, emitToUserViaRegistry, setIoRef, touchPresence, emitToUserByUserId } from './socket.js';
+import { pingDb, fetchAll } from './db.js';
+import { decryptMessage } from './message-crypto.js';
+import { saveAttachment, resolveUploadPath } from './attachments.js';
+import { setupSocket, startPresenceSweeper, emitToUserViaRegistry, setIoRef, touchPresence, emitToUserByUserId, getPendingCallForUser } from './socket.js';
 import { startPairSessionSweeper } from './socket.pair.js';
-import { startAccountDeletionSweeper, setNotifyDeletedAccount } from './account-deletion.js';
+import { startAccountDeletionSweeper, startExpiryWarningSweeper, setNotifyDeletedAccount } from './account-deletion.js';
 import { startInactivityNotifySweeper } from './inactivity-notify.js';
 import { bootstrapSchema } from './bootstrap.js';
 import { initVapid } from './vapid.js';
+import { globalApiLimiter } from './rate-limit.js';
+import { initEmail } from './email.js';
+import webhookRoutes from './routes/webhook.routes.js';
+import { startDbMonitor } from './db-monitor.js';
 import authRoutes from './routes/auth.routes.js';
 import userRoutes from './routes/user.routes.js';
 import pushRoutes from './routes/push.routes.js';
 import adminRoutes from './routes/admin.routes.js';
+import filesRoutes from './routes/files.routes.js';
+
+
+
+
+const ALLOWED_ORIGINS = new Set(['https://echozachat.com', 'http://localhost:5173']);
+
+// When R2_PUBLIC_URL is set, allow that origin in the Content-Security-Policy.
+let R2_ORIGIN: string | null = null;
+try {
+  R2_ORIGIN = env.R2_PUBLIC_URL ? new URL(env.R2_PUBLIC_URL).origin : null;
+} catch {
+  console.warn('[env] R2_PUBLIC_URL is not a valid URL.');
+}
+const R2_SRC = R2_ORIGIN ? [R2_ORIGIN] : [];
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+
+
+
+
+setDefaultResultOrder('ipv4first');
+
+
+
+
+
+
+
+
+process.on('unhandledRejection', (reason) => {
+  console.error(
+    '[process] unhandledRejection:',
+    reason instanceof Error ? (reason.stack || reason.message) : reason,
+  );
+});
+process.on('uncaughtException', (err) => {
+  console.error('[process] uncaughtException:', err?.stack || err);
+});
+
+
+
+
+
+
+
+
+
+
+const FILTER_UA_RE =
+  /SecurlyBot|Securly[Cc]rawler|LightspeedSystemsCrawler|GoGuardian|k12crawler|ciscoumbrella|smoothwall|fortiguard|websense|netsweeper|contentkeeper|sophos.*crawler|barracuda.*crawler/i;
+
+
+
+const SECURLY_RANGES: [string, number][] = [
+  ['204.110.220.0', 22],
+  ['67.226.220.0', 22],
+  ['52.209.63.176', 28],
+];
+const SECURLY_EXACT = new Set([
+  '204.110.220.11',
+  '67.226.220.10',
+  '52.209.63.185',
+  '99.80.88.225',
+  '15.222.216.148',
+  '15.222.199.159',
+  '35.182.7.190',
+]);
+
+function ipInRanges(ip: string, ranges: [string, number][]): boolean {
+  const oct = ip.split('.').map(Number);
+  if (oct.length !== 4 || oct.some(n => Number.isNaN(n))) return false;
+  const ipNum = ((oct[0] << 24) | (oct[1] << 16) | (oct[2] << 8) | oct[3]) >>> 0;
+  for (const [base, prefix] of ranges) {
+    const b = base.split('.').map(Number);
+    const baseNum = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0;
+    const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+    if ((ipNum & mask) === (baseNum & mask)) return true;
+  }
+  return false;
+}
+
+function isFilterCrawlerRequest(req: { headers: Record<string, unknown> }): boolean {
+  const ua = String(req.headers['user-agent'] || '');
+  if (FILTER_UA_RE.test(ua)) return true;
+  
+  const fwd = req.headers['x-forwarded-for'];
+  const ip = String(req.headers['x-real-ip'] || (Array.isArray(fwd) ? fwd[0] : fwd) || '').split(',')[0].trim();
+  if (!ip) return false;
+  if (SECURLY_EXACT.has(ip)) return true;
+  return ipInRanges(ip, SECURLY_RANGES);
+}
+
+
+
+
+const DECOY_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Coming Soon</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
+    background:linear-gradient(135deg,#101820 0%,#1b2a3a 100%);
+    min-height:100vh;display:flex;align-items:center;justify-content:center;color:#fff;padding:20px}
+  .card{background:rgba(255,255,255,0.05);backdrop-filter:blur(14px);
+    border:1px solid rgba(255,255,255,0.1);border-radius:18px;
+    padding:44px 36px;max-width:420px;width:100%;text-align:center}
+  h1{font-size:22px;font-weight:700;margin-bottom:10px}
+  p{color:rgba(255,255,255,0.6);line-height:1.6;font-size:15px}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Coming Soon</h1>
+  <p>This site is under construction. Please check back later.</p>
+</div>
+</body>
+</html>`;
 
 async function main() {
   logEnvSanity();
@@ -43,30 +169,159 @@ async function main() {
   await bootstrapSchema();
 
   await initVapid();
+  initEmail();
+  startDbMonitor();
 
   const app = express();
   const httpServer = createServer(app);
   const io = new SocketServer(httpServer, {
-    cors: { origin: '*', methods: ['GET', 'POST'] },
+    cors: { origin: [...ALLOWED_ORIGINS], methods: ['GET', 'POST'] },
     maxHttpBufferSize: 50 * 1024 * 1024,
+    pingTimeout: 8000,
+    pingInterval: 4000,
+    connectTimeout: 8000,
   });
 
-  app.use(cors());
-  app.use(express.json({ limit: '50mb' }));
+  
+  
+  
+  app.use(helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'", "'unsafe-inline'", 'https://www.google.com', 'https://www.gstatic.com'],
+        styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com', 'https://api.fontshare.com'],
+        fontSrc: ["'self'", 'https://fonts.gstatic.com', 'https://cdn.fontshare.com', 'data:'],
+        imgSrc: ["'self'", 'data:', 'blob:', ...R2_SRC],
+        mediaSrc: ["'self'", 'blob:', ...R2_SRC],
+        workerSrc: ["'self'", 'blob:'],
+        connectSrc: ["'self'", 'wss://echozachat.com', 'https://www.google.com', ...R2_SRC],
+        frameSrc: ["'self'", 'https://www.google.com'],
+        objectSrc: ["'none'"],
+        frameAncestors: ["'self'"],
+        upgradeInsecureRequests: [],
+      },
+    },
+  }));
+  
+  
+  app.set('trust proxy', 1);
+  app.use(cors({ origin: [...ALLOWED_ORIGINS] }));
+  app.use(express.json({
+    limit: '50mb',
+    verify: (req: any, _res, buf) => {
+      if (req.path === '/api/webhooks/resend') (req as any).rawBody = buf;
+    },
+  }));
+
+  
+  
+  app.use((req, res, next) => {
+    if (isFilterCrawlerRequest(req)) {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(DECOY_HTML);
+      return;
+    }
+    next();
+  });
+
+  app.use('/api/webhooks/resend', webhookRoutes);
+  app.use('/api', globalApiLimiter);
 
   app.use('/api/auth', authRoutes);
   app.use('/api/users', userRoutes);
   app.use('/api/push', pushRoutes);
   app.use('/api/admin', adminRoutes);
+  app.use('/api/files', filesRoutes);
+
+  
+  
+  
+  
+  
+  
+  
+  
+  const uploadCounts = new Map<string, { day: string; count: number }>();
+  const UPLOAD_DAY_LIMIT = 50;
+  function checkUploadLimit(userId: string): boolean {
+    const today = new Date().toISOString().slice(0, 10);
+    if (uploadCounts.size > 1000) {
+      for (const [k, v] of uploadCounts) {
+        if (v.day !== today) uploadCounts.delete(k);
+      }
+    }
+    const entry = uploadCounts.get(userId);
+    if (!entry || entry.day !== today) {
+      uploadCounts.set(userId, { day: today, count: 1 });
+      return true;
+    }
+    if (entry.count >= UPLOAD_DAY_LIMIT) return false;
+    entry.count += 1;
+    return true;
+  }
+
+  app.post('/api/uploads', async (req, res) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const decoded = await verifyAccessToken(authHeader.slice(7));
+    if (!decoded) {
+      res.status(401).json({ error: 'Invalid token' });
+      return;
+    }
+    if (!checkUploadLimit(decoded.userId)) {
+      res.status(429).json({ error: 'Upload limit reached for today (50 files)' });
+      return;
+    }
+    const { data, mime, name } = req.body || {};
+    if (typeof data !== 'string' || !data) {
+      res.status(400).json({ error: 'Missing file data' });
+      return;
+    }
+    try {
+      const stored = await saveAttachment({
+        data,
+        mime: typeof mime === 'string' ? mime : undefined,
+        name: typeof name === 'string' ? name : undefined,
+      });
+      res.json(stored);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Upload failed' });
+    }
+  });
+
+  
+  app.get('/uploads/*', (req, res) => {
+    const rel = (req.params as any)[0];
+    if (!rel) {
+      res.status(404).end();
+      return;
+    }
+    const abs = resolveUploadPath('/uploads/' + rel);
+    if (!abs) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (rel.toLowerCase().endsWith('.svg')) {
+      
+      res.setHeader('Content-Disposition', 'attachment');
+    }
+    res.sendFile(abs, (err) => {
+      if (err && !res.headersSent) res.status(404).end();
+    });
+  });
 
   
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok' });
   });
 
-  
-  
-  
   
   
   app.get('/api/db-status', async (_req, res) => {
@@ -86,41 +341,6 @@ async function main() {
     }
   });
 
-  
-  
-  
-  app.get('/api/debug-db', async (_req, res) => {
-    try {
-      const version = await fetchOne<{ server_version: string }>(`SHOW server_version`);
-      const profiles = await fetchAll(`SELECT id, username FROM profiles WHERE is_system = FALSE`);
-      const convCount = await fetchOne<{ c: string }>(`SELECT COUNT(*)::text AS c FROM conversations`);
-      const indexList = await fetchAll( `
-        SELECT schemaname, tablename, indexname
-          FROM pg_indexes
-         WHERE schemaname = 'public'
-         ORDER BY tablename, indexname
-      `).catch(() => [] as any[]);
-      res.json({
-        postgresVersion: version?.server_version || '',
-        profilesCount: profiles.length,
-        profiles: profiles.slice(0, 20),
-        conversationCount: convCount?.c ?? '0',
-        indexes: indexList,
-        pool: 'Neon (pg.Pool)',
-      });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Unknown error' });
-    }
-  });
-
-  
-  app.get('/api/test-discord', async (_req, res) => {
-    await sendDiscordNotification('Test from Echoza server');
-    res.json({ sent: true });
-  });
-
-  
-  
   app.post('/api/heartbeat', async (req, res) => {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -143,6 +363,33 @@ async function main() {
   
   
   
+  app.get('/api/calls/pending', async (req, res) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const decoded = await verifyAccessToken(authHeader.slice(7));
+    if (!decoded) {
+      res.status(401).json({ error: 'Invalid token' });
+      return;
+    }
+    const entry = getPendingCallForUser(decoded.userId);
+    if (!entry) {
+      res.json(null);
+      return;
+    }
+    res.json({
+      callerId: entry.callerId,
+      callerUsername: entry.callerUsername,
+      callerAvatar: entry.callerAvatar || '',
+      type: entry.type || 'audio',
+      ts: entry.ts,
+      sdp: entry.sdp || '',
+      candidates: Array.isArray(entry.candidates) ? entry.candidates : [],
+    });
+  });
+
   app.get('/api/conversations', async (req, res) => {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -181,13 +428,14 @@ async function main() {
         group_name: string | null;
         group_avatar: string | null;
         last_message: string | null;
+        last_message_sender_id: string | null;
         last_message_at: string | null;
         created_at: string;
       }>(
         `SELECT id, is_group, group_name, group_avatar,
-                last_message, last_message_at, created_at
+                last_message, last_message_sender_id, last_message_at, created_at
            FROM conversations
-          WHERE id = ANY($1::uuid[])
+          WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL
           ORDER BY last_message_at DESC NULLS LAST`,
         [convIds],
       );
@@ -253,13 +501,17 @@ async function main() {
         const members = participantMap.get(row.id) || [];
         const otherParticipants = members.filter(m => m.id !== userId);
         if (row.is_group) {
+          const senderName = row.last_message_sender_id
+            ? members.find(m => m.id === row.last_message_sender_id)?.username
+            : undefined;
           return {
             id: row.id,
             isGroup: true,
             groupName: row.group_name || 'Unnamed Group',
             groupAvatar: row.group_avatar || '',
             members,
-            lastMessage: row.last_message || '',
+            lastMessage: decryptMessage(row.last_message || ''),
+            lastMessageSender: senderName,
             lastTime: row.last_message_at || '',
             unread: unreadMap.get(row.id) || 0,
           };
@@ -269,7 +521,7 @@ async function main() {
           id: row.id,
           isGroup: false,
           contact,
-          lastMessage: row.last_message || '',
+          lastMessage: decryptMessage(row.last_message || ''),
           lastTime: row.last_message_at || '',
           unread: unreadMap.get(row.id) || 0,
         };
@@ -284,9 +536,34 @@ async function main() {
 
   
   
+  app.post('/api/call/diag', (req, res) => {
+    try {
+      console.log('[call:diag]', JSON.stringify(req.body).slice(0, 1200));
+    } catch {}
+    res.json({ ok: true });
+  });
+
   app.get('/api/ice-config', (_req, res) => {
     const turnUrl = env.TURN_URL;
-    const iceServers: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+    
+    
+    
+    
+    const iceServers: RTCIceServer[] = [];
+
+    const firstTurn = (turnUrl || '').split(',')[0]?.trim() || '';
+    let turnHost = firstTurn;
+    const schemeEnd = turnHost.indexOf(':');
+    if (schemeEnd > 0 && /^turns?$/i.test(turnHost.slice(0, schemeEnd))) {
+      turnHost = turnHost.slice(schemeEnd + 1);
+    }
+    if (turnHost.startsWith('//')) turnHost = turnHost.slice(2);
+    turnHost = turnHost.split('?')[0];
+    if (turnHost) {
+      const [host, port] = turnHost.split(':');
+      iceServers.unshift({ urls: `stun:${host}:${port || '3478'}` });
+    }
+
     res.setHeader('Cache-Control', 'no-store');
 
     let turnUsername = env.TURN_USERNAME;
@@ -318,6 +595,12 @@ async function main() {
   });
 
   app.get('/api/debug/ice-test', (_req, res) => {
+    
+    
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'",
+    );
     res.send(`<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ICE Test</title><style>body{font-family:monospace;background:#111;color:#0f0;padding:16px;font-size:14px}
@@ -370,7 +653,19 @@ async function runTest(relayOnly=false){
   
   const clientDist = join(__dirname, '..', '..', 'client', 'dist');
   if (existsSync(clientDist)) {
+    
+    
+    app.get('/robots.txt', (_req, res) => {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.sendFile(join(clientDist, 'robots.txt'));
+    });
     app.get('/sw.js', (_req, res) => {
+      
+      
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Service-Worker-Allowed', '/');
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.setHeader('Pragma', 'no-cache');
       res.setHeader('Expires', '0');
@@ -378,6 +673,12 @@ async function runTest(relayOnly=false){
     });
     app.use(express.static(clientDist, { maxAge: '1y', immutable: true, index: false }));
     app.get('*', (req, res) => {
+      
+      
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'Not found' });
+        return;
+      }
       const host = req.headers.host || '';
       if (host.includes('onrender.com')) {
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -422,7 +723,7 @@ async function runTest(relayOnly=false){
   </a>
   <p class="note">This page will redirect automatically in 10 seconds.</p>
 </div>
-<script>setTimeout(()=>{window.location.href='https://echozachat.com'},10000)</script>
+<meta http-equiv="refresh" content="10; url=https://echozachat.com">
 </body>
 </html>`);
         return;
@@ -441,6 +742,7 @@ async function runTest(relayOnly=false){
   setIoRef(io);
   setNotifyDeletedAccount(emitToUserByUserId);
   startAccountDeletionSweeper();
+  startExpiryWarningSweeper();
   startInactivityNotifySweeper();
 
   httpServer.listen(env.PORT, () => {

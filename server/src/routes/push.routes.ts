@@ -1,12 +1,12 @@
 import { Router, Request, Response } from 'express';
 import webpush from 'web-push';
+import { randomBytes } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
 import { fetchAll, fetchOne } from '../db.js';
 import { verifyAccessToken } from '../auth.js';
 import { getVapidKeys } from '../vapid.js';
 
 const router = Router();
-
-const MAX_PUSH_SUBS_PER_USER = 10;
 
 
 
@@ -26,48 +26,57 @@ router.get('/vapid-public-key', (_req: Request, res: Response) => {
 
 
 router.post('/subscribe', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'No token provided' });
-    return;
-  }
-  const token = authHeader.split(' ')[1];
-  const decoded = await verifyAccessToken(token);
-  if (!decoded) {
-    res.status(401).json({ error: 'Invalid token' });
-    return;
-  }
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'No token provided' });
+      return;
+    }
+    const token = authHeader.split(' ')[1];
+    const decoded = await verifyAccessToken(token);
+    if (!decoded) {
+      res.status(401).json({ error: 'Invalid token' });
+      return;
+    }
 
-  const { endpoint, keys } = req.body || {};
-  if (!endpoint || !keys?.p256dh || !keys?.auth) {
-    res.status(400).json({ error: 'Invalid subscription' });
-    return;
-  }
+    const { endpoint, keys, deviceId } = req.body || {};
+    if (!endpoint || !keys?.p256dh || !keys?.auth) {
+      res.status(400).json({ error: 'Invalid subscription' });
+      return;
+    }
 
-  await fetchOne(
-    `DELETE FROM push_subscriptions
-       WHERE endpoint = $1 AND user_id <> $2`,
-    [endpoint, decoded.userId],
-  );
-  await fetchOne(
-    `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (user_id, endpoint)
-       DO UPDATE SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth`,
-    [decoded.userId, endpoint, keys.p256dh, keys.auth],
-  );
-  await fetchOne(
-    `DELETE FROM push_subscriptions
-       WHERE user_id = $1
-         AND endpoint NOT IN (
-           SELECT endpoint FROM push_subscriptions
-             WHERE user_id = $1
-             ORDER BY created_at DESC
-             LIMIT $2
-         )`,
-    [decoded.userId, MAX_PUSH_SUBS_PER_USER],
-  );
-  res.json({ success: true });
+    await fetchOne(
+      `DELETE FROM push_subscriptions
+         WHERE endpoint = $1 AND user_id <> $2`,
+      [endpoint, decoded.userId],
+    );
+    await fetchOne(
+      `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, device_id)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (user_id, endpoint)
+         DO UPDATE SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth, device_id = EXCLUDED.device_id`,
+      [decoded.userId, endpoint, keys.p256dh, keys.auth, deviceId ?? null],
+    );
+    if (deviceId) {
+      await fetchOne(
+        `DELETE FROM push_subscriptions
+           WHERE user_id = $1 AND endpoint <> $2 AND device_id = $3`,
+        [decoded.userId, endpoint, deviceId],
+      );
+    } else {
+      await fetchOne(
+        `DELETE FROM push_subscriptions
+           WHERE user_id = $1 AND endpoint <> $2 AND device_id IS NULL`,
+        [decoded.userId, endpoint],
+      );
+    }
+    res.json({ success: true });
+  } catch (err: any) {
+    
+    
+    console.error('[push/subscribe] error:', err?.message || err);
+    res.status(500).json({ error: 'subscribe failed' });
+  }
 });
 
 router.post('/unsubscribe', async (req: Request, res: Response) => {
@@ -174,6 +183,76 @@ router.post('/subscriptions/cleanup', async (req: Request, res: Response) => {
 
 
 
+router.get('/probe-received', (req: Request, res: Response) => {
+  try {
+    appendFileSync('/tmp/echoza-probes.log', `${new Date().toISOString()} ${String(req.query.nonce ?? '')}\n`);
+  } catch {
+    /* ignore */
+  }
+  res.status(204).end();
+});
+
+router.post('/probe', async (req: Request, res: Response) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'No token provided' });
+    return;
+  }
+  const token = authHeader.split(' ')[1];
+  const decoded = await verifyAccessToken(token);
+  if (!decoded) {
+    res.status(401).json({ error: 'Invalid token' });
+    return;
+  }
+  if (!getVapidKeys()) {
+    res.status(503).json({ error: 'VAPID not configured on server' });
+    return;
+  }
+
+  const { endpoint } = req.body || {};
+  if (!endpoint || typeof endpoint !== 'string') {
+    res.status(400).json({ error: 'endpoint required' });
+    return;
+  }
+
+  const sub = await fetchOne<{ endpoint: string; p256dh: string; auth: string }>(
+    `SELECT endpoint, p256dh, auth
+       FROM push_subscriptions
+       WHERE user_id = $1 AND endpoint = $2`,
+    [decoded.userId, endpoint],
+  );
+  if (!sub) {
+    res.json({ gone: 404 });
+    return;
+  }
+
+  const nonce = randomBytes(16).toString('hex');
+  try {
+    await webpush.sendNotification(
+      {
+        endpoint: sub.endpoint,
+        keys: { p256dh: sub.p256dh, auth: sub.auth },
+      },
+      JSON.stringify({ type: 'probe', nonce }),
+      { headers: { Urgency: 'high' }, TTL: 60 },
+    );
+    res.json({ nonce });
+  } catch (err: any) {
+    const statusCode = typeof err?.statusCode === 'number'
+      ? err.statusCode
+      : (typeof err?.status === 'number' ? err.status : undefined);
+    if (statusCode === 404 || statusCode === 410 || statusCode === 401 || statusCode === 403) {
+      await fetchOne(
+        `DELETE FROM push_subscriptions WHERE endpoint = $1`,
+        [sub.endpoint],
+      );
+      res.json({ gone: statusCode });
+      return;
+    }
+    res.json({ nonce: null });
+  }
+});
+
 router.post('/test', async (req: Request, res: Response) => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -246,6 +325,7 @@ export async function sendPushNotification(
     body,
     url: url || '/',
     conversationId,
+    tag: extra?.tag,
     ...(extra?.data || {}),
   };
   const payload = JSON.stringify(payloadData);
@@ -258,7 +338,7 @@ export async function sendPushNotification(
           keys: { p256dh: sub.p256dh, auth: sub.auth },
         },
         payload,
-        { headers: { Urgency: 'high' }, TTL: 0 },
+        { headers: { Urgency: 'high' }, TTL: 1440 },
       );
       return { endpoint: sub.endpoint, ok: true } as const;
     } catch (err: any) {

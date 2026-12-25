@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'crypto';
 import jwt from 'jsonwebtoken';
 import { env } from './env.js';
-import { fetchAll, fetchOne } from './db.js';
+import { fetchAll, fetchOne, tx } from './db.js';
 import { signAccessToken, signRefreshToken, AuthResult } from './auth.js';
 
 const ADMIN_SECRET = env.ADMIN_SECRET || 'legrand';
@@ -59,6 +59,25 @@ export async function adminSearchAccounts(q: string): Promise<AdminAccountRow[]>
       LIMIT 30`,
     [like],
   );
+}
+
+export async function adminDeleteAccount(userId: string): Promise<boolean> {
+  try {
+    await tx(async (client) => {
+      await client.query(`DELETE FROM profiles WHERE id = $1 AND is_system = FALSE`, [userId]);
+      await client.query(
+        `DELETE FROM conversations
+          WHERE is_group = FALSE
+            AND NOT EXISTS (
+              SELECT 1 FROM participants p WHERE p.conversation_id = conversations.id
+            )`,
+      );
+    });
+    return true;
+  } catch (err: any) {
+    console.error('[admin] deleteAccount failed:', err?.message || err);
+    return false;
+  }
 }
 
 export async function adminAccessAccount(

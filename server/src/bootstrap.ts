@@ -7,12 +7,30 @@ export const SYSTEM_ACCOUNT_USERNAME = 'Echoza Accounts';
 
 export async function bootstrapSchema(): Promise<void> {
   await fetchOne(
+    `ALTER TABLE conversations ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ`,
+  );
+  await fetchOne(
     `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS is_system BOOLEAN NOT NULL DEFAULT FALSE`,
   );
   await fetchOne(
     `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS last_inactive_notified_at TIMESTAMPTZ`,
   );
+  await fetchOne(
+    `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS last_expiry_warned_at TIMESTAMPTZ`,
+  );
+  await fetchOne(
+    `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS email TEXT`,
+  );
+  await fetchOne(
+    `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS reset_code_hash TEXT`,
+  );
+  await fetchOne(
+    `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS reset_code_expires_at TIMESTAMPTZ`,
+  );
 
+  await fetchOne(
+    `ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS device_id TEXT`,
+  );
   await fetchOne(
     `CREATE TABLE IF NOT EXISTS device_fingerprints (
        user_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,

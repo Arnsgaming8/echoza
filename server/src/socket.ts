@@ -11,13 +11,19 @@ import { Server as SocketServer, Socket } from 'socket.io';
 import { verifyAccessToken } from './auth.js';
 import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import { sendPushNotification } from './routes/push.routes.js';
+import { touchActivity } from './account-deletion.js';
 import { sendDiscordNotification } from './discord.js';
 import { fetchOne, fetchAll } from './db.js';
+import { encryptMessage, decryptMessage } from './message-crypto.js';
+import { saveAttachment, deleteAttachmentFiles } from './attachments.js';
 import {
   applyPairMiddleware,
   registerPairHandlersForSocket,
 } from './socket.pair.js';
-import { touchLastSignIn } from './account-deletion.js';
+import { throttleSocketEvent } from './rate-limit.js';
+import { isDeliverableEmail, isValidEmailFormat } from './validateEmail.js';
+
+const LOCKED_USERNAMES = ['Arnav_Echoza', 'Adi'];
 
 interface AuthSocket extends Socket {
   userId?: string;
@@ -35,12 +41,22 @@ void $1;
 const onlineUsers = new Map<string, Map<string, { username: string; avatar: string }>>();
 
 
-const userHeartbeats = new Map<string, { lastSeen: number; hidden: boolean; online: boolean }>();
-const PRESENCE_STALE_MS = 60_000;
+const userHeartbeats = new Map<string, { lastSeen: number; hidden: boolean; online: boolean; callActive: boolean }>();
+const PRESENCE_STALE_MS = 30_000;
 const PRESENCE_SWEEP_MS = 8_000;
 
 
 const userActiveConversations = new Map<string, string | null>();
+
+function isUserActivelyViewing(userId: string): boolean {
+  const now = Date.now();
+  for (const [key, presence] of userHeartbeats.entries()) {
+    if (!key.startsWith(userId + ':')) continue;
+    if (now - presence.lastSeen > PRESENCE_STALE_MS) continue;
+    if (!presence.hidden) return true;
+  }
+  return false;
+}
 
 function isViewingConversation(userId: string, conversationId: string | undefined): boolean {
   if (!conversationId) return false;
@@ -49,6 +65,9 @@ function isViewingConversation(userId: string, conversationId: string | undefine
 
 const pendingCallTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const PENDING_CALL_TIMEOUT_MS = 60_000;
+const pendingIncomingCalls = new Map<string, { callerId: string; callerUsername: string; callerAvatar: string; type: string; ts: number; sdp?: string; candidates?: RTCIceCandidateInit[] }>();
+
+const processedMessageIds = new Set<string>();
 function pendingCallKey(a: string, b: string): string {
   return [a, b].sort().join('_');
 }
@@ -59,6 +78,21 @@ function clearPendingCall(a: string, b: string): void {
     clearTimeout(t);
     pendingCallTimers.delete(k);
   }
+  pendingIncomingCalls.delete(a);
+  pendingIncomingCalls.delete(b);
+}
+
+export function getPendingCallForUser(userId: string): { callerId: string; callerUsername: string; callerAvatar: string; type: string; ts: number; sdp?: string; candidates?: RTCIceCandidateInit[] } | null {
+  const entry = pendingIncomingCalls.get(userId);
+  if (!entry) return null;
+  return { ...entry, candidates: entry.candidates ? [...entry.candidates] : undefined };
+}
+
+export function appendPendingCallCandidate(receiverId: string, candidate: RTCIceCandidateInit): void {
+  const entry = pendingIncomingCalls.get(receiverId);
+  if (!entry) return;
+  if (!entry.candidates) entry.candidates = [];
+  entry.candidates.push(candidate);
 }
 
 
@@ -115,18 +149,18 @@ async function emitAndPersistCallMissed(
     const dedupKey = `callmissed:${[callerUserId, receiverId].sort().join('_')}:${bucket}`;
     const safeId = uuidv5(dedupKey, '6ba7b810-9dad-11d1-80b4-00c04fd430c8');
     const createdAt = new Date().toISOString();
-    const icon = callType === 'video' ? '📹' : '📞';
-    const content = `${icon} Missed ${callType} call`;
+    const content = callType === 'video' ? '__MISSED_VIDEO__' : '__MISSED_AUDIO__';
 
     
     
     
+    const storedContent = encryptMessage(content);
     const inserted = await fetchOne<{ id: string }>(
       `INSERT INTO messages (id, conversation_id, sender_id, content, created_at)
          VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (id) DO NOTHING
        RETURNING id`,
-      [safeId, conversationId, callerUserId, content, createdAt],
+      [safeId, conversationId, callerUserId, storedContent, createdAt],
     );
     if (!inserted) return;
 
@@ -134,7 +168,7 @@ async function emitAndPersistCallMissed(
       `UPDATE conversations
           SET last_message = $1, last_message_at = $2, last_message_sender_id = $3
         WHERE id = $4`,
-      [content, createdAt, callerUserId, conversationId],
+      [storedContent, createdAt, callerUserId, conversationId],
     ).catch((err: any) => console.warn('[call:missed] conversation update skipped:', err?.message));
 
     const message = {
@@ -151,7 +185,7 @@ async function emitAndPersistCallMissed(
     emitToUser(io, callerUserId, 'message:sent', message);
     emitToUser(io, receiverId, 'message:new', message);
     emitToUser(io, receiverId, 'conversation:update', { conversationId });
-    if (!onlineUsers.has(receiverId)) {
+    if (!isUserActivelyViewing(receiverId)) {
       sendPushNotification(
         receiverId,
         `Missed ${callType} call from ${callerUsername}`,
@@ -219,37 +253,53 @@ async function emitToGroupMembers(
   for (const row of members) {
     if (row.user_id !== excludeUserId) emitToUser(io, row.user_id, event, data);
   }
+}function onlinePresenceUserIds(): string[] {
+  const now = Date.now();
+  const ids = new Set<string>();
+  for (const [key, presence] of userHeartbeats.entries()) {
+    if (now - presence.lastSeen <= PRESENCE_STALE_MS && presence.online) {
+      ids.add(key.split(':')[0]);
+    }
+  }
+  return Array.from(ids);
 }
 
+function inCallUserIds(): string[] {
+  const now = Date.now();
+  const ids = new Set<string>();
+  for (const [key, presence] of userHeartbeats.entries()) {
+    if (now - presence.lastSeen <= PRESENCE_STALE_MS && presence.online && presence.callActive) {
+      ids.add(key.split(':')[0]);
+    }
+  }
+  return Array.from(ids);
+}
+
+function presenceSocketKey(userId: string, socketId: string): string {
+  return `${userId}:${socketId}`;
+}
+function broadcastPresence(io: SocketServer): void {
+  io.emit('online-users', onlinePresenceUserIds());
+  io.emit('presence:call-list', inCallUserIds());
+}
 
 function startPresenceSweep(io: SocketServer): NodeJS.Timeout {
   return setInterval(() => {
     const now = Date.now();
     let changed = false;
-    for (const [userId, hb] of [...userHeartbeats.entries()]) {
-      const connected = onlineUsers.has(userId);
-      if (connected && now - hb.lastSeen > PRESENCE_STALE_MS) {
-        const sockets = onlineUsers.get(userId);
-        if (sockets) {
-          for (const sid of sockets.keys()) {
-            const s = io.sockets.sockets.get(sid);
-            s?.disconnect(true);
-          }
-        }
-        onlineUsers.delete(userId);
-        userHeartbeats.delete(userId);
-        changed = true;
-      } else if (!connected && now - hb.lastSeen > PRESENCE_STALE_MS) {
-        
-        
-        
-        
-        
-        
-        userHeartbeats.delete(userId);
+    const wasOnline = new Set(onlinePresenceUserIds());
+    for (const [key, presence] of [...userHeartbeats.entries()]) {
+      if (now - presence.lastSeen <= PRESENCE_STALE_MS) continue;
+      userHeartbeats.delete(key);
+      changed = true;
+    }
+    if (changed) {
+      const nowOnline = new Set(onlinePresenceUserIds());
+      broadcastPresence(io);
+      for (const userId of wasOnline) {
+        if (!nowOnline.has(userId)) io.emit('user:offline', { userId });
       }
     }
-    if (changed) io.emit('online-users', Array.from(onlineUsers.keys()));
   }, PRESENCE_SWEEP_MS);
 }
 
@@ -262,12 +312,25 @@ async function resolveDirectConversation(
 
   
   
-  const fast = await fetchOne<{ id: string }>(
-    `SELECT id FROM conversations
+  const fast = await fetchOne<{ id: string; deleted_at: string | null }>(
+    `SELECT id, deleted_at FROM conversations
        WHERE direct_pair_key = $1 AND is_group = FALSE`,
     [userLo + ':' + userHi],
   );
-  if (fast?.id) return fast.id;
+  if (fast?.id) {
+    if (!fast.deleted_at) return fast.id;
+    const deletedMs = Date.parse(fast.deleted_at);
+    const withinHour = Number.isFinite(deletedMs) && Date.now() - deletedMs <= 60 * 60 * 1000;
+    if (withinHour) {
+      await fetchOne(
+        `UPDATE conversations SET deleted_at = NULL WHERE id = $1`,
+        [fast.id],
+      );
+      return fast.id;
+    }
+    await fetchOne(`DELETE FROM conversations WHERE id = $1`, [fast.id]);
+    return null;
+  }
 
   
   
@@ -344,14 +407,12 @@ export function setupSocket(io: SocketServer): void {
     const userId = socket.userId!;
     const username = socket.username!;
 
-    const wasOffline = !onlineUsers.has(userId);
     if (!onlineUsers.has(userId)) onlineUsers.set(userId, new Map());
     onlineUsers.get(userId)!.set(socket.id, { username, avatar: socket.avatar || '' });
-    void touchLastSignIn(userId);
-    io.emit('online-users', Array.from(onlineUsers.keys()));
-    if (wasOffline) {
-      io.emit('user:online', { userId, username });
-    }
+    userHeartbeats.set(presenceSocketKey(userId, socket.id), {
+      lastSeen: Date.now(), hidden: true, online: false, callActive: false,
+    });
+    broadcastPresence(io);
 
     socket.on('user:myIp', () => {
       socket.emit('user:myIp', socket.handshake.address);
@@ -359,27 +420,32 @@ export function setupSocket(io: SocketServer): void {
 
     
     
-    socket.on('presence:heartbeat', ({ hidden, online }: { hidden?: boolean; online?: boolean } = {}) => {
+    socket.on('presence:heartbeat', ({ hidden, online, callActive }: { hidden?: boolean; online?: boolean; callActive?: boolean } = {}) => {
+      if (throttleSocketEvent(socket)) return;
       if (!userId) return;
-      const prevHidden = userHeartbeats.get(userId)?.hidden;
-      const newHidden = hidden ?? false;
-      userHeartbeats.set(userId, {
+      const key = presenceSocketKey(userId, socket.id);
+      const wasOnline = userHeartbeats.get(key)?.online === true;
+      const nextHidden = hidden === true;
+      const nextCallActive = callActive === true;
+      const nextOnline = online === true && (!nextHidden || nextCallActive);
+      const callStateChanged = userHeartbeats.get(key)?.callActive !== nextCallActive;
+      userHeartbeats.set(key, {
         lastSeen: Date.now(),
-        hidden: newHidden,
-        online: online ?? true,
+        hidden: nextHidden,
+        online: nextOnline,
+        callActive: nextCallActive,
       });
-      if (prevHidden === true && !newHidden) {
-        io.emit('online-users', Array.from(onlineUsers.keys()));
-        io.emit('user:online', { userId, username });
-      } else if (prevHidden === false && newHidden) {
-        io.emit('user:offline', { userId });
-      }
-      socket.emit('online-users', Array.from(onlineUsers.keys()));
+      const isOnlineNow = onlinePresenceUserIds().includes(userId);
+      if (!wasOnline && isOnlineNow) io.emit('user:online', { userId, username, inCall: nextCallActive });
+      if (callStateChanged) io.emit('presence:call', { userId, inCall: nextCallActive });
+      if (wasOnline && !isOnlineNow) io.emit('user:offline', { userId });
+      broadcastPresence(io);
+      socket.emit('online-users', onlinePresenceUserIds());
     });
-    userHeartbeats.set(userId, { lastSeen: Date.now(), hidden: false, online: true });
 
     
     socket.on('users:search', async ({ query: q }: { query: string }) => {
+      if (throttleSocketEvent(socket)) return;
       try {
         let rows;
         if (!q.trim()) {
@@ -399,7 +465,8 @@ export function setupSocket(io: SocketServer): void {
             ['%' + q + '%', userId],
           );
         }
-        socket.emit('users:search', rows.map(p => ({ ...p, online: false })));
+        const onlineSet = new Set(onlinePresenceUserIds());
+        socket.emit('users:search', rows.map(p => ({ ...p, online: onlineSet.has(p.id) })));
       } catch (err: any) {
         console.error('[users:search] error:', err);
         socket.emit('users:search', []);
@@ -429,6 +496,7 @@ export function setupSocket(io: SocketServer): void {
             FROM conversations c
             JOIN my_parts mp ON mp.conversation_id = c.id
             LEFT JOIN unread u ON u.conversation_id = c.id
+            WHERE c.deleted_at IS NULL
             ORDER BY c.last_message_at DESC NULLS LAST`,
           [userId],
         );
@@ -456,7 +524,7 @@ export function setupSocket(io: SocketServer): void {
             id: row.user_id,
             username: row.username,
             avatar: row.avatar,
-            online: onlineUsers.has(row.user_id),
+            online: onlinePresenceUserIds().includes(row.user_id),
           });
         }
 
@@ -471,20 +539,20 @@ export function setupSocket(io: SocketServer): void {
               groupName: row.group_name || 'Unnamed Group',
               groupAvatar: row.group_avatar || '',
               members,
-              lastMessage: row.last_message || '',
+              lastMessage: decryptMessage(row.last_message || ''),
               lastTime: row.last_message_at || '',
               unread: row.unread,
             });
           } else {
             const contact = otherParticipants[0] ? {
               ...otherParticipants[0],
-              online: onlineUsers.has(otherParticipants[0].id),
+              online: onlinePresenceUserIds().includes(otherParticipants[0].id),
             } : { id: '', username: '', avatar: '', online: false };
             conversations.push({
               id: row.id,
               isGroup: false,
               contact,
-              lastMessage: row.last_message || '',
+              lastMessage: decryptMessage(row.last_message || ''),
               lastTime: row.last_message_at || '',
               unread: row.unread,
             });
@@ -501,6 +569,15 @@ export function setupSocket(io: SocketServer): void {
     
     socket.on('messages:get', async ({ conversationId }: { conversationId: string }) => {
       try {
+        const membership = await fetchOne<{ user_id: string }>(
+          `SELECT user_id FROM participants
+             WHERE conversation_id = $1 AND user_id = $2`,
+          [conversationId, userId],
+        );
+        if (!membership) {
+          socket.emit('messages:list', { conversationId, messages: [] });
+          return;
+        }
         const msgRows = await fetchAll<{
           id: string;
           conversation_id: string;
@@ -536,7 +613,7 @@ export function setupSocket(io: SocketServer): void {
             id: row.id,
             conversationId: row.conversation_id,
             senderId: row.sender_id,
-            content: row.content,
+            content: decryptMessage(row.content),
             attachments: row.attachments || [],
             read: readers.size > 0,
             createdAt: row.created_at,
@@ -649,18 +726,29 @@ export function setupSocket(io: SocketServer): void {
     }: {
       receiverId?: string; content: string; groupId?: string;
       attachments?: any[]; clientId?: string;
-    }) => {
+    }, ack?: (response: any) => void) => {
+      if (throttleSocketEvent(socket)) return;
       if (!content.trim() && !attachments?.length) return;
+      void touchActivity(userId);
       const safeClientId =
         typeof clientId === 'string' && clientId.length > 0 ? clientId.slice(0, 64) : null;
 
       let conversationId: string;
       let isGroup = false;
       try {
-        if (groupId) {
-          conversationId = groupId;
-          isGroup = true;
-        } else if (receiverId) {
+      if (groupId) {
+        conversationId = groupId;
+        isGroup = true;
+        const membership = await fetchOne<{ user_id: string }>(
+          `SELECT user_id FROM participants
+             WHERE conversation_id = $1 AND user_id = $2`,
+          [groupId, userId],
+        );
+        if (!membership) {
+          ack?.({ ok: false, error: 'not_a_member' });
+          return;
+        }
+      } else if (receiverId) {
           const target = await fetchOne<{ id: string; is_system: boolean }>(
             `SELECT id, is_system FROM profiles WHERE id = $1`,
             [receiverId],
@@ -703,8 +791,50 @@ export function setupSocket(io: SocketServer): void {
           return;
         }
 
-        const messageId = safeClientId || uuidv4();
+    const messageId = safeClientId || uuidv4();
         const createdAt = new Date().toISOString();
+
+        
+        
+        
+        const dedupKey = `msg:${messageId}`;
+        if (processedMessageIds.has(dedupKey)) {
+          
+          ack?.({ ok: true, dedup: true, messageId });
+          return;
+        }
+        processedMessageIds.add(dedupKey);
+        if (processedMessageIds.size > 5000) {
+          const entries = [...processedMessageIds];
+          processedMessageIds.clear();
+          for (const e of entries.slice(-2500)) processedMessageIds.add(e);
+        }
+
+        
+        
+        
+        const storedAttachments: any[] = [];
+        if (attachments?.length) {
+          for (const a of attachments) {
+            if (!a || typeof a !== 'object') continue;
+            try {
+              if (typeof a.data === 'string' && a.data) {
+                const stored = await saveAttachment({ data: a.data, mime: a.mime, name: a.name });
+                storedAttachments.push(stored);
+              } else if (typeof a.url === 'string' && a.url) {
+                storedAttachments.push({
+                  name: typeof a.name === 'string' ? a.name : 'file',
+                  type: typeof a.type === 'string' ? a.type : 'file',
+                  mime: typeof a.mime === 'string' ? a.mime : 'application/octet-stream',
+                  size: Number(a.size) || 0,
+                  url: a.url,
+                });
+              }
+            } catch (err: any) {
+              console.warn('[message:send] attachment skipped:', err?.message);
+            }
+          }
+        }
 
         
         
@@ -713,7 +843,7 @@ export function setupSocket(io: SocketServer): void {
              VALUES ($1, $2, $3, $4, $5::jsonb, $6)
            ON CONFLICT (id) DO NOTHING
            RETURNING id`,
-          [messageId, conversationId, userId, content, JSON.stringify(attachments || []), createdAt],
+          [messageId, conversationId, userId, encryptMessage(content), JSON.stringify(storedAttachments), createdAt],
         );
         if (!inserted && safeClientId) {
           
@@ -732,43 +862,46 @@ export function setupSocket(io: SocketServer): void {
               conversationId: existing.conversation_id,
               senderId: existing.sender_id,
               senderUsername: username,
-              content: existing.content,
+              content: decryptMessage(existing.content),
               attachments: existing.attachments || [],
               read: false,
               createdAt: existing.created_at,
               isGroup,
               clientId: safeClientId,
             });
+            ack?.({ ok: true, messageId: existing.id, dedup: true });
           }
           return;
         }
 
         const preview = content.trim()
           ? content
-          : attachments?.length === 1
-            ? (attachments[0].type === 'video' ? 'Video'
-              : attachments[0].type === 'image' ? 'Image'
-              : attachments[0].type === 'audio' ? 'Audio'
+          : storedAttachments.length === 1
+            ? (storedAttachments[0].type === 'video' ? 'Video'
+              : storedAttachments[0].type === 'image' ? 'Image'
+              : storedAttachments[0].type === 'audio' ? 'Audio'
               : 'File')
-            : attachments?.length
+            : storedAttachments.length
               ? 'Attachments'
               : '';
         await fetchOne(
           `UPDATE conversations
               SET last_message = $1, last_message_at = $2, last_message_sender_id = $3
             WHERE id = $4`,
-          [preview, createdAt, userId, conversationId],
+          [encryptMessage(preview), createdAt, userId, conversationId],
         ).catch((err: any) => console.warn('[message:send] preview update skipped:', err?.message));
 
         const message = {
           id: messageId, conversationId, senderId: userId,
           senderUsername: username,
-          content, attachments: attachments || [],
+          content, attachments: storedAttachments,
           read: false, createdAt, isGroup,
           clientId: safeClientId,
         };
 
         emitToUser(io, userId, 'message:sent', message);
+
+        ack?.({ ok: true, messageId });
 
         if (isGroup) {
           await emitToGroupMembers(io, conversationId, 'message:new', message, userId);
@@ -790,18 +923,18 @@ export function setupSocket(io: SocketServer): void {
           const groupTitle = convRow?.group_name || username;
           const bodyPreview = content.trim()
             ? `${username}: ${preview}`
-            : `${username} sent ${attachments?.length === 1 ? 'an attachment' : 'attachments'}`;            for (const m of groupMembers) {
-            if (!onlineUsers.has(m.user_id)) {
-              sendPushNotification(
-                m.user_id, groupTitle, bodyPreview,
-                `/dashboard?conv=${conversationId}`, conversationId,
-              ).catch(() => {});
-            }
+            : `${username} sent ${storedAttachments.length === 1 ? 'an attachment' : 'attachments'}`;
+          for (const m of groupMembers) {
+            if (isUserActivelyViewing(m.user_id)) continue;
+            sendPushNotification(
+              m.user_id, groupTitle, bodyPreview,
+              `/dashboard?conv=${conversationId}`, conversationId,
+            ).catch(() => {});
           }
         } else if (receiverId) {
           emitToUser(io, receiverId, 'message:new', message);
           emitToUser(io, receiverId, 'conversation:update', { conversationId });
-          if (!onlineUsers.has(receiverId)) {
+          if (!isUserActivelyViewing(receiverId)) {
             sendPushNotification(
               receiverId, username,
               content || 'Sent an attachment',
@@ -821,6 +954,7 @@ export function setupSocket(io: SocketServer): void {
     socket.on('message:read', async ({
       messageId, conversationId,
     }: { messageId: string; conversationId: string }) => {
+      if (throttleSocketEvent(socket)) return;
       try {
         const participant = await fetchOne<{ user_id: string }>(
           `SELECT user_id FROM participants
@@ -828,12 +962,20 @@ export function setupSocket(io: SocketServer): void {
           [conversationId, userId],
         );
         if (!participant) return;
+        void touchActivity(userId);
         await fetchOne(
           `INSERT INTO read_receipts (message_id, user_id)
              VALUES ($1, $2)
            ON CONFLICT DO NOTHING`,
           [messageId, userId],
         );
+        
+        
+        
+        await fetchOne(
+          `UPDATE messages SET read = TRUE WHERE id = $1`,
+          [messageId],
+        ).catch((err: any) => console.warn('[message:read] messages.read sync skipped:', err?.message));
         await fetchOne(
           `UPDATE participants
               SET last_read_at = $1
@@ -859,6 +1001,11 @@ export function setupSocket(io: SocketServer): void {
     }: { messageIds: string[]; conversationId: string }) => {
       if (!messageIds.length) return;
       try {
+        const deletedRows = await fetchAll<{ attachments: any[] }>(
+          `SELECT attachments FROM messages WHERE id = ANY($1::uuid[]) AND sender_id = $2`,
+          [messageIds, userId],
+        );
+        for (const row of deletedRows) await deleteAttachmentFiles(row.attachments);
         await fetchOne(
           `DELETE FROM messages WHERE id = ANY($1::uuid[]) AND sender_id = $2`,
           [messageIds, userId],
@@ -870,12 +1017,13 @@ export function setupSocket(io: SocketServer): void {
              LIMIT 1`,
           [conversationId],
         );
+        const lastPreview = lastMsg ? decryptMessage(lastMsg.content) : '';
         await fetchOne(
           `UPDATE conversations
               SET last_message = $1, last_message_at = $2,
                   last_message_sender_id = CASE WHEN $1 = '' THEN NULL ELSE last_message_sender_id END
             WHERE id = $3`,
-          [lastMsg?.content || '', lastMsg?.created_at || null, conversationId],
+          [encryptMessage(lastPreview), lastMsg?.created_at || null, conversationId],
         );
         const participants = await fetchAll<{ user_id: string }>(
           `SELECT user_id FROM participants WHERE conversation_id = $1`,
@@ -893,14 +1041,16 @@ export function setupSocket(io: SocketServer): void {
 
     
     socket.on('conversation:viewing', ({ conversationId }: { conversationId: string | null }) => {
+      if (throttleSocketEvent(socket)) return;
       userActiveConversations.set(userId, conversationId);
     });
 
     socket.on('typing:start', ({ receiverId, conversationId, groupId }: {
       receiverId?: string; conversationId?: string; groupId?: string;
     }) => {
+      if (throttleSocketEvent(socket)) return;
       if (groupId) {
-        emitToGroupMembers(io, groupId, 'typing:start', { userId, conversationId: groupId }, userId);
+        emitToGroupMembers(io, groupId, 'typing:start', { userId, username, conversationId: groupId }, userId);
       } else if (receiverId) {
         emitToUser(io, receiverId, 'typing:start', { userId, conversationId });
       }
@@ -908,8 +1058,9 @@ export function setupSocket(io: SocketServer): void {
     socket.on('typing:stop', ({ receiverId, conversationId, groupId }: {
       receiverId?: string; conversationId?: string; groupId?: string;
     }) => {
+      if (throttleSocketEvent(socket)) return;
       if (groupId) {
-        emitToGroupMembers(io, groupId, 'typing:stop', { userId, conversationId: groupId }, userId);
+        emitToGroupMembers(io, groupId, 'typing:stop', { userId, username, conversationId: groupId }, userId);
       } else if (receiverId) {
         emitToUser(io, receiverId, 'typing:stop', { userId, conversationId });
       }
@@ -956,16 +1107,26 @@ export function setupSocket(io: SocketServer): void {
         );
         if (!conv) return;
         if (conv.is_group) {
-          if (conv.created_by !== userId) return;
-          const members = await fetchAll<{ user_id: string }>(
-            `SELECT user_id FROM participants WHERE conversation_id = $1`,
-            [conversationId],
-          );
-          const memberIds = members.map(r => r.user_id);
-          
-          await fetchOne(`DELETE FROM conversations WHERE id = $1`, [conversationId]);
-          for (const mid of memberIds) {
-            emitToUser(io, mid, 'conversation:deleted', { conversationId });
+          if (conv.created_by === userId) {
+            const members = await fetchAll<{ user_id: string }>(
+              `SELECT user_id FROM participants WHERE conversation_id = $1`,
+              [conversationId],
+            );
+            const memberIds = members.map(r => r.user_id);
+            await fetchOne(`DELETE FROM conversations WHERE id = $1`, [conversationId]);
+            for (const mid of memberIds) {
+              emitToUser(io, mid, 'conversation:deleted', { conversationId });
+            }
+          } else {
+            await fetchOne(
+              `DELETE FROM participants WHERE conversation_id = $1 AND user_id = $2`,
+              [conversationId, userId],
+            );
+            emitToUser(io, userId, 'conversation:deleted', { conversationId });
+            await emitToGroupMembers(io, conversationId, 'participant:change', {
+              groupId: conversationId, userId, op: 'DELETE',
+            });
+            await emitToGroupMembers(io, conversationId, 'conversation:update', { conversationId });
           }
         } else {
           const other = await fetchOne<{ user_id: string }>(
@@ -973,7 +1134,7 @@ export function setupSocket(io: SocketServer): void {
                WHERE conversation_id = $1 AND user_id <> $2`,
             [conversationId, userId],
           );
-          await fetchOne(`DELETE FROM conversations WHERE id = $1`, [conversationId]);
+          await fetchOne(`UPDATE conversations SET deleted_at = NOW() WHERE id = $1`, [conversationId]);
           emitToUser(io, userId, 'conversation:deleted', { conversationId });
           if (other) emitToUser(io, other.user_id, 'conversation:deleted', { conversationId });
         }
@@ -984,11 +1145,24 @@ export function setupSocket(io: SocketServer): void {
 
     
     socket.on('profile:update', async ({
-      username: newUsername, avatar,
-    }: { username: string; avatar?: string }) => {
+      username: newUsername, avatar, email,
+    }: { username: string; avatar?: string; email?: string }) => {
       try {
-        if (!newUsername || !/^.{3,20}$/.test(newUsername)) {
-          socket.emit('profile:updateResult', { error: 'Username must be 3-20 characters' });
+        const currentUsername = (await fetchOne<{ username: string }>(
+          `SELECT username FROM profiles WHERE id = $1`,
+          [userId],
+        ))?.username;
+        if (currentUsername && LOCKED_USERNAMES.includes(currentUsername) && newUsername !== currentUsername) {
+          socket.emit('profile:updateResult', { error: 'This username is locked and cannot be changed' });
+          return;
+        }
+        if (!newUsername || !/^[a-zA-Z0-9_]{3,20}$/.test(newUsername)) {
+          socket.emit('profile:updateResult', { error: 'Username must be 3-20 characters (letters, numbers, underscores, no spaces)' });
+          return;
+        }
+        const keepingUsername = !!currentUsername && currentUsername.toLowerCase() === newUsername.toLowerCase();
+        if (!keepingUsername && newUsername.toLowerCase().includes('echoza')) {
+          socket.emit('profile:updateResult', { error: 'That username is reserved' });
           return;
         }
         const collision = await fetchOne<{ id: string }>(
@@ -1004,6 +1178,22 @@ export function setupSocket(io: SocketServer): void {
         if (avatar !== undefined) {
           updates.push(`avatar = $${params.length + 1}`);
           params.push(avatar);
+        }
+        if (email !== undefined) {
+          const cleanEmail = email.trim() || null;
+          if (cleanEmail && !isValidEmailFormat(cleanEmail)) {
+            socket.emit('profile:updateResult', { error: 'Please enter a valid email address' });
+            return;
+          }
+          if (cleanEmail) {
+            const emailCheck = await isDeliverableEmail(cleanEmail);
+            if (!emailCheck.ok) {
+              socket.emit('profile:updateResult', { error: `The domain "${emailCheck.domain || cleanEmail.split('@')[1]}" doesn't look like a real email domain. Check for typos and try again.` });
+              return;
+            }
+          }
+          updates.push(`email = $${params.length + 1}`);
+          params.push(cleanEmail);
         }
         await fetchOne(
           `UPDATE profiles SET ${updates.join(', ')} WHERE id = $1`,
@@ -1026,8 +1216,8 @@ export function setupSocket(io: SocketServer): void {
 
     
     socket.on('call:offer', async ({
-      receiverId, type, sdp,
-    }: { receiverId: string; type?: string; sdp: string }) => {
+      receiverId, type, sdp, groupId,
+    }: { receiverId: string; type?: string; sdp: string; groupId?: string }) => {
       const sockets = onlineUsers.get(userId);
       const userData = sockets?.values().next().value;
       const callType = type || 'audio';
@@ -1039,8 +1229,9 @@ export function setupSocket(io: SocketServer): void {
       emitToUser(io, receiverId, 'call:offer', {
         from: userId, username, avatar: userData?.avatar || '',
         type: callType, sdp,
+        ...(groupId ? { groupId } : {}),
       });
-      if (!onlineUsers.has(receiverId)) {
+      if (!isUserActivelyViewing(receiverId)) {
         sendPushNotification(
           receiverId, `${username} is calling`, `${callType} call`,
           '/', undefined,
@@ -1051,30 +1242,84 @@ export function setupSocket(io: SocketServer): void {
       const key = pendingCallKey(userId, receiverId);
       const t = setTimeout(() => {
         pendingCallTimers.delete(key);
+        pendingIncomingCalls.delete(receiverId);
         emitAndPersistCallMissed(io, userId, username, receiverId, callType);
       }, PENDING_CALL_TIMEOUT_MS);
       pendingCallTimers.set(key, t);
+      pendingIncomingCalls.set(receiverId, {
+        callerId: userId,
+        callerUsername: username,
+        callerAvatar: userData?.avatar || '',
+        type: callType,
+        ts: Date.now(),
+        sdp,
+      });
       if (await isReceiverMonitored(receiverId)) {
         await sendDiscordNotification(`**${username}** is calling for a **${callType}** call!`);
       }
     });
 
-    socket.on('call:answer', ({ receiverId, sdp }: { receiverId: string; sdp: string }) => {
+    socket.on('call:answer', ({ receiverId, sdp, groupId }: { receiverId: string; sdp: string; groupId?: string }) => {
       clearPendingCall(userId, receiverId);
-      emitToUser(io, receiverId, 'call:answer', { from: userId, sdp });
+      emitToUser(io, receiverId, 'call:answer', {
+        from: userId, sdp,
+        ...(groupId ? { groupId } : {}),
+      });
     });
 
-    socket.on('call:renegotiate', ({ receiverId, sdp }: { receiverId: string; sdp: string }) => {
-      emitToUser(io, receiverId, 'call:renegotiate', { from: userId, sdp });
+    socket.on('call:renegotiate', ({ receiverId, sdp, groupId }: { receiverId: string; sdp: string; groupId?: string }) => {
+      emitToUser(io, receiverId, 'call:renegotiate', {
+        from: userId, sdp,
+        ...(groupId ? { groupId } : {}),
+      });
     });
 
-    socket.on('call:ice-candidate', ({ receiverId, candidate }: { receiverId: string; candidate: any }) => {
-      emitToUser(io, receiverId, 'call:ice-candidate', { from: userId, candidate });
+    socket.on('call:ice-candidate', ({ receiverId, candidate, groupId }: { receiverId: string; candidate: any; groupId?: string }) => {
+      if (!groupId && candidate && typeof candidate.candidate === 'string' && candidate.candidate) {
+        appendPendingCallCandidate(receiverId, candidate);
+      }
+      emitToUser(io, receiverId, 'call:ice-candidate', {
+        from: userId, candidate,
+        ...(groupId ? { groupId } : {}),
+      });
     });
 
-    socket.on('call:end', ({ receiverId }: { receiverId: string }) => {
+    socket.on('call:end', ({ receiverId, groupId }: { receiverId: string; groupId?: string }) => {
       clearPendingCall(userId, receiverId);
-      emitToUser(io, receiverId, 'call:end', { from: userId });
+      emitToUser(io, receiverId, 'call:end', {
+        from: userId,
+        ...(groupId ? { groupId } : {}),
+      });
+    });
+
+    socket.on('call:group-joined', async ({ groupId }: { groupId: string }) => {
+      try {
+        const members = await fetchAll<{ user_id: string }>(
+          `SELECT user_id FROM participants
+             WHERE conversation_id = $1 AND user_id <> $2`,
+          [groupId, userId],
+        );
+        for (const row of members) {
+          emitToUser(io, row.user_id, 'call:group-joined', { from: userId, groupId });
+        }
+      } catch (err: any) {
+        console.error('[call:group-joined] error:', err?.message || err);
+      }
+    });
+
+    socket.on('call:group-left', async ({ groupId }: { groupId: string }) => {
+      try {
+        const members = await fetchAll<{ user_id: string }>(
+          `SELECT user_id FROM participants
+             WHERE conversation_id = $1 AND user_id <> $2`,
+          [groupId, userId],
+        );
+        for (const row of members) {
+          emitToUser(io, row.user_id, 'call:group-left', { from: userId, groupId });
+        }
+      } catch (err: any) {
+        console.error('[call:group-left] error:', err?.message || err);
+      }
     });
 
     socket.on('call:missed', async ({ receiverId, type }: { receiverId: string; type: string }) => {
@@ -1118,10 +1363,14 @@ export function setupSocket(io: SocketServer): void {
           pendingCallTimers.delete(key);
         }
       }
+      for (const [recv, entry] of [...pendingIncomingCalls.entries()]) {
+        if (entry.callerId === userId) pendingIncomingCalls.delete(recv);
+      }
       userActiveConversations.delete(userId);
-      userHeartbeats.delete(userId);
-      io.emit('online-users', Array.from(onlineUsers.keys()));
-      if (wentOffline) {
+      userHeartbeats.delete(presenceSocketKey(userId, socket.id));
+      const stillOnline = onlinePresenceUserIds().includes(userId);
+      broadcastPresence(io);
+      if (wentOffline || !stillOnline) {
         io.emit('user:offline', { userId });
       }
     });
@@ -1151,15 +1400,12 @@ export function emitToUserByUserId(userId: string, event: string, data: any): vo
 }
 
 export function isUserConnected(userId: string): boolean {
-  return onlineUsers.has(userId);
+  return onlinePresenceUserIds().includes(userId);
 }
 
 
 export function touchPresence(userId: string): void {
-  const existing = userHeartbeats.get(userId);
-  userHeartbeats.set(userId, {
-    lastSeen: Date.now(),
-    hidden: existing?.hidden ?? false,
-    online: true,
-  });
+  
+  
+  void userId;
 }

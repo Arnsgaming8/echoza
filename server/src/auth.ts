@@ -257,6 +257,7 @@ export interface AuthResult {
 export async function registerUser(
   username: string,
   password: string,
+  email: string,
   deviceId?: string,
   userAgent?: string,
 ): Promise<AuthResult> {
@@ -265,16 +266,28 @@ export async function registerUser(
   
   
   password = password.trim();
+  const cleanEmail = email?.trim() || null;
   const nowIso = new Date().toISOString();
   const newId = uuidv4();
   const passwordHash = hashPassword(password);
 
+  const allHashes = await fetchAll<{ password_hash: string | null }>(
+    `SELECT password_hash FROM profiles WHERE password_hash IS NOT NULL`,
+  );
+  for (const row of allHashes) {
+    if (row.password_hash && comparePassword(password, row.password_hash)) {
+      const err = new Error('Password already in use by another account');
+      (err as any).code = 'PASSWORD_TAKEN';
+      throw err;
+    }
+  }
+
   const inserted = await fetchOne<{ id: string; username: string; avatar: string }>(
-    `INSERT INTO profiles (id, username, password_hash, last_sign_in_at, created_at)
-       VALUES ($1, $2, $3, $4, $4)
+    `INSERT INTO profiles (id, username, password_hash, email, last_sign_in_at, created_at)
+       VALUES ($1, $2, $3, $4, $5, $5)
        ON CONFLICT (username) DO NOTHING
        RETURNING id, username, avatar`,
-    [newId, username, passwordHash, nowIso],
+    [newId, username, passwordHash, cleanEmail, nowIso],
   );
   if (!inserted) {
     
@@ -528,130 +541,89 @@ export async function completeForgotPassword(
   newPassword: string,
 ): Promise<CompleteForgotPasswordResult> {
   
-  
-  
-  newPassword = newPassword.trim();
-  if (newPassword.length < 8) {
-    return { ok: false, reason: 'password_too_short' };
-  }
+  return { ok: false, reason: 'invalid_challenge' };
+}
 
-  interface ResetClaims {
-    sub: string;
-    did: string;
-    type: string;
-    nonce: string;
-  }
-  let decoded: ResetClaims;
-  try {
-    decoded = jwt.verify(challenge, env.JWT_SECRET) as ResetClaims;
-  } catch {
-    return { ok: false, reason: 'invalid_challenge' };
-  }
-  if (decoded.type !== 'pwd_reset') {
-    return { ok: false, reason: 'invalid_challenge' };
-  }
-  
-  
-  
-  if (decoded.did !== deviceId) {
-    return { ok: false, reason: 'invalid_challenge' };
-  }
 
-  
-  
-  
-  
-  const profile = await fetchOne<{
-    id: string;
-    username: string;
-    avatar: string;
-    last_sign_in_at: string | null;
-    reset_nonce: string | null;
-  }>(
-    `SELECT id, username, avatar, last_sign_in_at, reset_nonce
-       FROM profiles
-       WHERE id = $1`,
-    [decoded.sub],
+
+
+const RESET_CODE_TTL_MS = 10 * 60 * 1000;
+
+export async function setPasswordResetCode(userId: string): Promise<{ plainCode: string; codeHash: string; expiresAt: Date }> {
+  const plainCode = Math.floor(100_000 + Math.random() * 900_000).toString();
+  const codeHash = createHash('sha256').update(plainCode).digest('hex');
+  const expiresAt = new Date(Date.now() + RESET_CODE_TTL_MS);
+  await fetchOne(
+    `UPDATE profiles SET reset_code_hash = $1, reset_code_expires_at = $2 WHERE id = $3`,
+    [codeHash, expiresAt, userId],
   );
-  if (!profile) return { ok: false, reason: 'user_not_found' };
-  if (!profile.reset_nonce || profile.reset_nonce !== decoded.nonce) {
-    return { ok: false, reason: 'invalid_challenge' };
-  }
+  return { plainCode, codeHash, expiresAt };
+}
 
-  const newHash = hashPassword(newPassword);
+export async function verifyResetCode(userId: string, code: string): Promise<boolean> {
+  const codeHash = createHash('sha256').update(code).digest('hex');
+  const row = await fetchOne<{ reset_code_hash: string; reset_code_expires_at: string }>(
+    `SELECT reset_code_hash, reset_code_expires_at FROM profiles WHERE id = $1`,
+    [userId],
+  );
+  if (!row?.reset_code_hash) return false;
+  if (new Date(row.reset_code_expires_at).getTime() < Date.now()) return false;
+  return row.reset_code_hash === codeHash;
+}
+
+export async function clearResetCode(userId: string): Promise<void> {
+  await fetchOne(
+    `UPDATE profiles SET reset_code_hash = NULL, reset_code_expires_at = NULL WHERE id = $1`,
+    [userId],
+  );
+}
+
+export async function resetPasswordWithCode(
+  userId: string,
+  code: string,
+  newPassword: string,
+): Promise<{ ok: true; access: string; refresh: string; user: UserRecord } | { ok: false; reason: string }> {
+  newPassword = newPassword.trim();
+  if (newPassword.length < 8) return { ok: false, reason: 'password_too_short' };
+
+  const valid = await verifyResetCode(userId, code);
+  if (!valid) return { ok: false, reason: 'invalid_or_expired_code' };
+
   const nowIso = new Date().toISOString();
+  const newHash = hashPassword(newPassword);
 
-  
-  
-  
-  
-  
-  
   await tx(async (client) => {
-    
-    
-    
-    
-    
-    const lockR = await client.query<{ reset_nonce: string | null }>(
-      `SELECT reset_nonce FROM profiles WHERE id = $1 FOR UPDATE`,
-      [decoded.sub],
-    );
-    const lockedNonce = lockR.rows[0]?.reset_nonce ?? null;
-    if (lockedNonce !== decoded.nonce) {
-      
-      
-      throw new Error('invalid_challenge');
-    }
-
-    
-    
-    
     await client.query(
       `UPDATE profiles
          SET password_hash = $1,
              password_changed_at = $2,
              last_sign_in_at = $2,
-             reset_nonce = NULL
+             reset_code_hash = NULL,
+             reset_code_expires_at = NULL
          WHERE id = $3`,
-      [newHash, nowIso, profile.id],
+      [newHash, nowIso, userId],
     );
-    
-    
-    await client.query(
-      `DELETE FROM refresh_tokens WHERE user_id = $1`,
-      [profile.id],
-    );
-    
-    
-    
-    
-    
-    
-    invalidatePasswordChangedAtCache(profile.id);
+    await client.query(`DELETE FROM refresh_tokens WHERE user_id = $1`, [userId]);
+    invalidatePasswordChangedAtCache(userId);
   });
 
-  
-  
-  
-  await recordDeviceFingerprint(profile.id, deviceId);
+  const profile = await fetchOne<{ id: string; username: string; avatar: string }>(
+    `SELECT id, username, avatar FROM profiles WHERE id = $1`,
+    [userId],
+  );
+  if (!profile) return { ok: false, reason: 'user_not_found' };
 
   const refresh = signRefreshToken(profile.id);
   await fetchOne(
-    `INSERT INTO refresh_tokens (user_id, token_hash, expires_at)
-       VALUES ($1, $2, $3)`,
+    `INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
     [profile.id, refresh.hash, refresh.expiresAt],
   );
-  const access = signAccessToken(profile.id, profile.username, profile.last_sign_in_at);
+  const access = signAccessToken(profile.id, profile.username, nowIso);
   return {
     ok: true,
-    access_token: access,
-    refresh_token: refresh.plaintext,
-    user: {
-      id: profile.id,
-      username: profile.username,
-      avatar: profile.avatar,
-      online: false,
-    },
+    access,
+    refresh: refresh.plaintext,
+    user: { id: profile.id, username: profile.username, avatar: profile.avatar, online: false },
   };
 }
+
