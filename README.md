@@ -5,7 +5,7 @@
 <h1 align="center">Echoza<br /><sub><sub>Friends, not phones</sub></sub></h1>
 
 <p align="center">
-  <sub>Powered by <a href="https://www.oracle.com/cloud/"><img src="docs/oracle-cloud-logo.svg" alt="" width="16" height="10" /> Oracle Cloud</a></sub>
+  <sub>Powered by Oracle Cloud <a href="https://www.oracle.com/cloud/"><img src="docs/oracle-cloud-logo.svg" alt="Oracle Cloud logo" width="16" height="10" /></a></sub>
 </p>
 
 <p align="center">
