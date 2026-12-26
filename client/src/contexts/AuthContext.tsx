@@ -29,6 +29,8 @@ const AuthContext = createContext<AuthContextType>({
   authGeneration: 0,
 });
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 async function fetchMe(): Promise<{ user: User | null; unauthorized: boolean }> {
   try {
     const res = await fetch(apiUrl('/api/users/me'), { credentials: 'same-origin' });
@@ -68,16 +70,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      let result = await fetchMe();
-      if (!cancelled && result.unauthorized) {
-        result = await refreshSession();
-        if (!cancelled && result.user) {
-          const verified = await fetchMe();
-          if (verified.user) result = verified;
+      let foundUser: User | null = null;
+      let done = false;
+      for (let attempt = 0; attempt < 4 && !cancelled && !done; attempt += 1) {
+        const me = await fetchMe();
+        if (me.user) {
+          foundUser = me.user;
+          done = true;
+          break;
         }
+        if (me.unauthorized) {
+          const refreshed = await refreshSession();
+          if (refreshed.user) {
+            const verified = await fetchMe();
+            if (verified.user) {
+              foundUser = verified.user;
+              done = true;
+              break;
+            }
+            if (verified.unauthorized) done = true;
+          } else if (refreshed.unauthorized) {
+            // Another tab may have rotated the shared cookie. Retry once before
+            // treating the session as signed out.
+            await sleep(400);
+            const retryMe = await fetchMe();
+            if (retryMe.user) {
+              foundUser = retryMe.user;
+              done = true;
+              break;
+            }
+            if (retryMe.unauthorized) done = true;
+          }
+        }
+        if (attempt < 3 && !cancelled) await sleep(700 * (attempt + 1));
       }
       if (cancelled) return;
-      if (result.user) setUser(result.user);
+      if (foundUser) setUser(foundUser);
       setAuthLoading(false);
     })();
     return () => { cancelled = true; };
@@ -92,12 +120,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (cancelled) return;
       if (result.user) {
         setUser(prev => prev ? { ...prev, ...result.user! } : result.user);
-      } else if (result.unauthorized) {
-        setUser(null);
-        setAuthGeneration(g => g + 1);
+        return;
+      }
+      if (result.unauthorized) {
+        // Give a concurrent tab's rotation a moment, then re-check the session
+        // before clearing local auth state. Cookies are not cleared here.
+        await sleep(400);
+        if (cancelled) return;
+        const me = await fetchMe();
+        if (cancelled) return;
+        if (me.user) {
+          setUser(prev => prev ? { ...prev, ...me.user! } : me.user);
+        } else if (me.unauthorized) {
+          setUser(null);
+          setAuthGeneration(g => g + 1);
+        }
       }
     };
-    const timer = setInterval(refresh, 20 * 60 * 1000);
+    const timer = setInterval(refresh, 24 * 60 * 60 * 1000);
     return () => {
       cancelled = true;
       clearInterval(timer);

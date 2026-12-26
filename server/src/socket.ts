@@ -632,7 +632,6 @@ export function setupSocket(io: SocketServer): void {
         socket.emit('conversations:list', conversations);
       } catch (err: any) {
         console.error('[Server] conversations:list error:', err);
-        socket.emit('server:diag', { stage: 'thrown', message: err?.message });
         socket.emit('conversations:list', []);
       }
     });
