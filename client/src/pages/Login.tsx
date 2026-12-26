@@ -433,8 +433,9 @@ export default function Login() {
 
 type ForgotStep =
   | { kind: 'enter-username' }
-  | { kind: 'enter-new-password'; challenge: string; expiresInSeconds: number }
-  | { kind: 'submitting-new-password'; challenge: string };
+  | { kind: 'enter-code'; username: string }
+  | { kind: 'enter-new-password'; username: string; code: string }
+  | { kind: 'submitting'; username: string; code: string };
 
 function ForgotPasswordModal({
   onClose,
@@ -445,65 +446,75 @@ function ForgotPasswordModal({
 }) {
   const [step, setStep] = useState<ForgotStep>({ kind: 'enter-username' });
   const [username, setUsername] = useState('');
+  const [code, setCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [stepError, setStepError] = useState('');
-  const [verifyLoading, setVerifyLoading] = useState(false);
+  const [loading, setLoading] = useState(false);
 
-  const handleVerifyDevice = async (e: React.FormEvent) => {
+  const handleSendCode = async (e: React.FormEvent) => {
     e.preventDefault();
     setStepError('');
-    
-    
-    
     const cleanUsername = username.trim();
     if (!cleanUsername) {
       setStepError('Please enter your username.');
       return;
     }
-    setVerifyLoading(true);
+    setLoading(true);
     try {
-      const res = await fetch(
-        apiUrl('/api/auth/forgot-password/start'),
-        withDeviceHeaders({
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: cleanUsername }),
-        }),
-      );
-      const data = await res.json();
-      if (res.ok && data?.success === true) {
-        setStep({
-          kind: 'enter-new-password',
-          challenge: data.challenge,
-          expiresInSeconds: data.expiresInSeconds ?? 300,
-        });
-        setStepError('');
+      const res = await fetch(apiUrl('/api/auth/forgot-password/send-code'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: cleanUsername }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setStepError(data?.error || 'Could not send code. Please try again.');
         return;
       }
-      
-      
-      
-      
-      if (data?.allowPasswordSet) {
-        setStepError(
-          'We can\'t verify this device and your account doesn\'t have a password yet. ' +
-          'Please ask the Echoza admin to set your initial password.',
-        );
-      } else {
-        setStepError(
-          'We can\'t verify this device. Please try again from a device you\'ve ' +
-          'previously logged into Echoza on, or contact the Echoza admin.',
-        );
-      }
+      setCode('');
+      setStep({ kind: 'enter-code', username: cleanUsername });
     } catch {
       setStepError('Connection error. Please try again.');
     } finally {
-      setVerifyLoading(false);
+      setLoading(false);
     }
   };
 
-  const handleChangePassword = async (e: React.FormEvent) => {
+  const handleVerifyCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStepError('');
+    if (step.kind !== 'enter-code') return;
+    const cleanCode = code.trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      setStepError('Please enter the 6-digit code from your email.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch(apiUrl('/api/auth/forgot-password/verify-code'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: step.username, code: cleanCode, verify_only: true }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || data?.success !== true) {
+        setStepError(
+          data?.error === 'invalid_or_expired_code'
+            ? 'That code is invalid or expired.'
+            : (data?.error || 'Could not verify the code. Please try again.'),
+        );
+        return;
+      }
+      setStep({ kind: 'enter-new-password', username: step.username, code: cleanCode });
+    } catch {
+      setStepError('Connection error. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setStepError('');
     if (step.kind !== 'enter-new-password') return;
@@ -515,48 +526,50 @@ function ForgotPasswordModal({
       setStepError('Passwords do not match.');
       return;
     }
-    setStep({ kind: 'submitting-new-password', challenge: step.challenge });
+    const fromStep = step;
+    setLoading(true);
+    setStep({ kind: 'submitting', username: fromStep.username, code: fromStep.code });
     try {
-      const res = await fetch(
-        apiUrl('/api/auth/forgot-password/change'),
-        withDeviceHeaders({
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ challenge: step.challenge, new_password: newPassword }),
+      const res = await fetch(apiUrl('/api/auth/forgot-password/verify-code'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: fromStep.username,
+          code: fromStep.code,
+          new_password: newPassword.trim(),
         }),
-      );
-      const data = await res.json();
+      });
+      const data = await res.json().catch(() => null);
       if (res.ok && data?.user) {
         onSuccess(data.user);
         return;
       }
-      
-      
-      
-      setStep({ kind: 'enter-username' });
+      setCode('');
       setNewPassword('');
       setConfirmPassword('');
-      if (data?.error === 'password_too_short') {
-        setStepError('Password must be at least 8 characters.');
-      } else if (data?.error === 'invalid_challenge') {
-        setStepError('Verification expired. Please verify your device again.');
-      } else {
-        setStepError(data?.error || 'Could not change password. Please try again.');
-      }
+      setStep({ kind: 'enter-code', username: fromStep.username });
+      setStepError(
+        data?.error === 'invalid_or_expired_code'
+          ? 'That code is invalid or expired.'
+          : (data?.error || 'Could not reset password. Please try again.'),
+      );
     } catch {
-      setStep({ kind: 'enter-username' });
+      setCode('');
       setNewPassword('');
       setConfirmPassword('');
+      setStep({ kind: 'enter-code', username: fromStep.username });
       setStepError('Connection error. Please try again.');
+    } finally {
+      setLoading(false);
     }
   };
 
-  const isFinalStep = step.kind === 'submitting-new-password';
+  const isFinalStep = step.kind === 'submitting';
+  const busy = loading || isFinalStep;
 
   return (
     <ModalBackdrop onClick={(e) => {
-      
-      if (e.target === e.currentTarget && !isFinalStep) onClose();
+      if (e.target === e.currentTarget && !busy) onClose();
     }}>
       <Modal role="dialog" aria-modal="true" aria-labelledby="forgot-title">
         <ModalHeader>
@@ -565,11 +578,10 @@ function ForgotPasswordModal({
         </ModalHeader>
 
         {step.kind === 'enter-username' && (
-          <form onSubmit={handleVerifyDevice} style={{ display: 'contents' }}>
+          <form onSubmit={handleSendCode} style={{ display: 'contents' }}>
             <ModalBody>
-              Enter your username. We'll check whether this device has signed
-              into your account before — only your two most-recently-used
-              devices can reset the password.
+              Enter your username. If your account has an email, we'll send a
+              6-digit code to reset your password.
             </ModalBody>
             {stepError && <ErrorMsg>{stepError}</ErrorMsg>}
             <Input
@@ -577,19 +589,40 @@ function ForgotPasswordModal({
               placeholder="Enter your username"
               value={username}
               onChange={setUsername}
-              disabled={verifyLoading}
+              disabled={busy}
               autoFocus
             />
-            <Button type="submit" fullWidth disabled={verifyLoading}>
-              {verifyLoading ? 'Verifying...' : 'Verify device'}
+            <Button type="submit" fullWidth disabled={busy}>
+              {loading ? 'Sending...' : 'Send code'}
             </Button>
           </form>
         )}
 
-        {(step.kind === 'enter-new-password' || step.kind === 'submitting-new-password') && (
-          <form onSubmit={handleChangePassword} style={{ display: 'contents' }}>
+        {step.kind === 'enter-code' && (
+          <form onSubmit={handleVerifyCode} style={{ display: 'contents' }}>
             <InfoMsg>
-              Device verified. Choose a new password — at least 8 characters.
+              If that account has an email, a code was sent. Enter the 6-digit
+              code from your email.
+            </InfoMsg>
+            {stepError && <ErrorMsg>{stepError}</ErrorMsg>}
+            <Input
+              label="Code"
+              placeholder="6-digit code"
+              value={code}
+              onChange={setCode}
+              disabled={busy}
+              autoFocus
+            />
+            <Button type="submit" fullWidth disabled={busy}>
+              {loading ? 'Checking...' : 'Verify code'}
+            </Button>
+          </form>
+        )}
+
+        {(step.kind === 'enter-new-password' || step.kind === 'submitting') && (
+          <form onSubmit={handleResetPassword} style={{ display: 'contents' }}>
+            <InfoMsg>
+              Code verified. Choose a new password — at least 8 characters.
               Your other devices will be signed out.
             </InfoMsg>
             {stepError && <ErrorMsg>{stepError}</ErrorMsg>}
@@ -598,7 +631,7 @@ function ForgotPasswordModal({
               placeholder="At least 8 characters"
               value={newPassword}
               onChange={setNewPassword}
-              disabled={isFinalStep}
+              disabled={busy}
               autoFocus
             />
             <PasswordInput
@@ -606,9 +639,9 @@ function ForgotPasswordModal({
               placeholder="Type it again"
               value={confirmPassword}
               onChange={setConfirmPassword}
-              disabled={isFinalStep}
+              disabled={busy}
             />
-            <Button type="submit" fullWidth disabled={isFinalStep}>
+            <Button type="submit" fullWidth disabled={busy}>
               {isFinalStep ? 'Updating...' : 'Change Password'}
             </Button>
           </form>

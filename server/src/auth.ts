@@ -17,7 +17,7 @@
 
 
 import bcrypt from 'bcryptjs';
-import { randomBytes, createHash, randomInt, timingSafeEqual } from 'crypto';
+import { createHash, randomInt, timingSafeEqual } from 'crypto';
 import jwt from 'jsonwebtoken';
 import { v4 as uuidv4 } from 'uuid';
 import { env } from './env.js';
@@ -38,20 +38,32 @@ const BCRYPT_COST = 10;
 
 
 
-const pwdChangedAtCache = new Map<string, { value: string | null; expiresAt: number }>();
+const pwdChangedAtCache = new Map<
+  string,
+  { exists: boolean; value: string | null; expiresAt: number }
+>();
 const PWD_CHANGED_AT_CACHE_TTL_MS = 5_000;
 
-async function getPasswordChangedAt(userId: string): Promise<string | null> {
+async function getPasswordState(
+  userId: string,
+): Promise<{ exists: boolean; changedAt: string | null }> {
   const cached = pwdChangedAtCache.get(userId);
   const now = Date.now();
-  if (cached && cached.expiresAt > now) return cached.value;
+  if (cached && cached.expiresAt > now) {
+    return { exists: cached.exists, changedAt: cached.value };
+  }
   const profile = await fetchOne<{ password_changed_at: string | null }>(
     `SELECT password_changed_at FROM profiles WHERE id = $1`,
     [userId],
   );
+  const exists = !!profile;
   const value = profile?.password_changed_at ?? null;
-  pwdChangedAtCache.set(userId, { value, expiresAt: now + PWD_CHANGED_AT_CACHE_TTL_MS });
-  return value;
+  pwdChangedAtCache.set(userId, {
+    exists,
+    value,
+    expiresAt: now + PWD_CHANGED_AT_CACHE_TTL_MS,
+  });
+  return { exists, changedAt: value };
 }
 
 export function invalidatePasswordChangedAtCache(userId: string): void {
@@ -141,10 +153,11 @@ export async function verifyAccessToken(
     
     
     
-    const pwdChangedAt = await getPasswordChangedAt(decoded.sub);
-    if (pwdChangedAt) {
+    const state = await getPasswordState(decoded.sub);
+    if (!state.exists) return null;
+    if (state.changedAt) {
       const iatSec = decoded.iat ?? 0;
-      const pwdChangedSec = Math.floor(new Date(pwdChangedAt).getTime() / 1000);
+      const pwdChangedSec = Math.floor(new Date(state.changedAt).getTime() / 1000);
       if (iatSec < pwdChangedSec) return null;
     }
     return {
@@ -177,12 +190,36 @@ export async function verifyRefreshToken(token: string): Promise<string | null> 
 }
 
 
+type RotatedSession = {
+  ok: true;
+  userId: string;
+  access: string;
+  refresh: string;
+  refreshExpiresAt: Date;
+};
+
+// Browsers share cookies across tabs. If two tabs refresh at the same time, the
+// second request presents the token that the first request just rotated.
+// Return the same new session for a short grace window so the tabs do not log
+// each other out.
+const ROTATE_REFRESH_GRACE_MS = 10_000;
+const ROTATE_REFRESH_GRACE_MAX = 2000;
+const rotatedRefreshGrace = new Map<string, { result: RotatedSession; expiresAt: number }>();
+
+function pruneRotatedRefreshGrace(now = Date.now()): void {
+  for (const [hash, entry] of rotatedRefreshGrace) {
+    if (entry.expiresAt <= now) rotatedRefreshGrace.delete(hash);
+  }
+  while (rotatedRefreshGrace.size > ROTATE_REFRESH_GRACE_MAX) {
+    const oldest = rotatedRefreshGrace.keys().next().value;
+    if (oldest === undefined) break;
+    rotatedRefreshGrace.delete(oldest);
+  }
+}
+
 export async function rotateRefreshToken(
   oldTokenPlaintext: string,
-): Promise<
-  | { ok: true; userId: string; access: string; refresh: string; refreshExpiresAt: Date }
-  | { ok: false }
-> {
+): Promise<RotatedSession | { ok: false }> {
   let decoded: RefreshTokenClaims;
   try {
     decoded = jwt.verify(oldTokenPlaintext, env.JWT_SECRET) as RefreshTokenClaims;
@@ -192,6 +229,15 @@ export async function rotateRefreshToken(
   }
 
   const oldHash = createHash('sha256').update(oldTokenPlaintext).digest('hex');
+  pruneRotatedRefreshGrace();
+  const cached = rotatedRefreshGrace.get(oldHash);
+  if (cached && cached.expiresAt > Date.now()) return cached.result;
+
+  const profile = await fetchOne<{ username: string; last_sign_in_at: string | null }>(
+    `SELECT username, last_sign_in_at FROM profiles WHERE id = $1`,
+    [decoded.sub],
+  );
+  if (!profile) return { ok: false };
 
   const swap = await tx(async (client) => {
     const claimR = await client.query<{ user_id: string }>(
@@ -212,22 +258,31 @@ export async function rotateRefreshToken(
     return { userId: claimedUserId, next };
   });
 
-  if (!swap) return { ok: false };
-
-  const profile = await fetchOne<{ username: string; last_sign_in_at: string | null }>(
-    `SELECT username, last_sign_in_at FROM profiles WHERE id = $1`,
-    [swap.userId],
-  );
-  if (!profile) return { ok: false };
+  if (!swap) {
+    // A concurrent request may still be completing the rotation and writing the
+    // grace entry. Wait briefly for it before treating the token as invalid.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const late = rotatedRefreshGrace.get(oldHash);
+      if (late && late.expiresAt > Date.now()) return late.result;
+      await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    }
+    return { ok: false };
+  }
 
   const access = signAccessToken(swap.userId, profile.username, profile.last_sign_in_at);
-  return {
+  const result: RotatedSession = {
     ok: true,
     userId: swap.userId,
     access,
     refresh: swap.next.plaintext,
     refreshExpiresAt: swap.next.expiresAt,
   };
+  rotatedRefreshGrace.set(oldHash, {
+    result,
+    expiresAt: Date.now() + ROTATE_REFRESH_GRACE_MS,
+  });
+  pruneRotatedRefreshGrace();
+  return result;
 }
 
 export async function revokeRefreshToken(token: string): Promise<void> {
@@ -462,104 +517,6 @@ export async function recordDeviceFingerprint(
   );
 }
 
-
-
-
-
-interface ForgotStepChallenge {
-  ok: true;
-  challenge: string;
-  userId: string;
-  expiresInSeconds: number;
-}
-interface ForgotStepFailed {
-  ok: false;
-  reason: 'unable_to_verify_device';
-  
-  
-  
-  allowPasswordSet?: boolean;
-}
-export type ForgotStepResult = ForgotStepChallenge | ForgotStepFailed;
-
-const FORGOT_PASSWORD_CHALLENGE_TTL_SECONDS = 5 * 60;
-
-
-export async function startForgotPassword(
-  username: string,
-  deviceId: string,
-  userAgent?: string,
-): Promise<ForgotStepResult> {
-  const failWithDelay = async (
-    reason: 'unable_to_verify_device',
-    allowPasswordSet = false,
-  ): Promise<ForgotStepFailed> => {
-    
-    
-    await new Promise<void>((r) => setTimeout(r, 80));
-    return { ok: false, reason, allowPasswordSet };
-  };
-
-  const profile = await fetchOne<{ id: string; has_hash: boolean }>(
-    `SELECT id, (password_hash IS NOT NULL) AS has_hash
-       FROM profiles
-       WHERE LOWER(username) = LOWER($1)`,
-    [username],
-  );
-  if (!profile) return failWithDelay('unable_to_verify_device');
-
-  const fingerprint = await fetchOne<{ device_id: string }>(
-    `SELECT device_id FROM device_fingerprints
-       WHERE user_id = $1 AND device_id = $2`,
-    [profile.id, deviceId],
-  );
-  if (!fingerprint) {
-    return failWithDelay('unable_to_verify_device', !profile.has_hash);
-  }
-
-  
-  
-  
-  
-  const nonce = randomBytes(16).toString('hex');
-  await fetchOne(
-    `UPDATE profiles SET reset_nonce = $1 WHERE id = $2`,
-    [nonce, profile.id],
-  );
-
-  void userAgent; 
-
-  const challenge = jwt.sign(
-    {
-      sub: profile.id,
-      did: deviceId,
-      type: 'pwd_reset',
-      nonce,
-    },
-    env.JWT_SECRET,
-    { expiresIn: FORGOT_PASSWORD_CHALLENGE_TTL_SECONDS, algorithm: 'HS256' },
-  );
-  return {
-    ok: true,
-    challenge,
-    userId: profile.id,
-    expiresInSeconds: FORGOT_PASSWORD_CHALLENGE_TTL_SECONDS,
-  };
-}
-
-export type CompleteForgotPasswordResult =
-  | { ok: true; access_token: string; refresh_token: string; user: UserRecord }
-  | { ok: false; reason: 'invalid_challenge' | 'password_too_short' | 'user_not_found' };
-
-
-export async function completeForgotPassword(
-  challenge: string,
-  deviceId: string,
-  newPassword: string,
-): Promise<CompleteForgotPasswordResult> {
-  
-  return { ok: false, reason: 'invalid_challenge' };
-}
 
 
 

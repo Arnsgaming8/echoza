@@ -1,4 +1,5 @@
 import { fetchAll, tx } from './db.js';
+import { invalidatePasswordChangedAtCache } from './auth.js';
 import { sendPushNotification } from './routes/push.routes.js';
 import { SYSTEM_ACCOUNT_USERNAME } from './bootstrap.js';
 
@@ -169,6 +170,7 @@ export async function runAccountDeletionSweep(): Promise<AccountDeletionResult> 
         [candidateIds],
       );
       deleted = profR.rowCount ?? 0;
+      for (const deletedId of candidateIds) invalidatePasswordChangedAtCache(deletedId);
 
       if (emitFn && notifyMap.size > 0) {
         for (const [remainingUserId, convIds] of notifyMap) {

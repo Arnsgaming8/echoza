@@ -687,7 +687,6 @@ export default function Dashboard() {
     });
 
     return () => {
-      socket.off('server:diag');
       socket.off('conversations:list');
       socket.off('conversation:update');
       socket.off('conversation:deleted');

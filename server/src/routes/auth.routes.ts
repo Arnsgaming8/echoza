@@ -6,8 +6,7 @@ import {
   rotateRefreshToken,
   revokeRefreshToken,
   comparePassword,
-  startForgotPassword,
-  completeForgotPassword,
+  invalidatePasswordChangedAtCache,
   setPasswordResetCode,
   resetPasswordWithCode,
   verifyResetCode,
@@ -259,6 +258,7 @@ router.post('/delete-account', async (req: Request, res: Response) => {
     
     
     await fetchOne(`DELETE FROM profiles WHERE id = $1`, [decoded.userId]);
+    invalidatePasswordChangedAtCache(decoded.userId);
     try {
       await fetchOne(`DELETE FROM refresh_tokens WHERE user_id = $1`, [decoded.userId]);
     } catch {
@@ -285,7 +285,8 @@ router.post('/refresh', async (req: Request, res: Response) => {
   try {
     const result = await rotateRefreshToken(refresh_token);
     if (!result.ok) {
-      clearSessionCookies(req, res);
+      // Do not clear cookies here: another tab may have just rotated the
+      // shared cookie and installed a newer, valid session.
       res.status(401).json({ error: 'Invalid session' });
       return;
     }
@@ -294,7 +295,6 @@ router.post('/refresh', async (req: Request, res: Response) => {
       [result.userId],
     );
     if (!profile) {
-      clearSessionCookies(req, res);
       res.status(401).json({ error: 'User no longer exists' });
       return;
     }
@@ -362,80 +362,7 @@ router.post('/pair-exchange', authLimiter, async (req: Request, res: Response) =
 
 
 
-router.post('/forgot-password/start', authLimiter, async (req: Request, res: Response) => {
-  const { username } = req.body || {};
-  const deviceId = getDeviceIdFromRequest(req);
 
-  if (!username || !deviceId) {
-    
-    
-    
-    res.status(400).json({ error: 'username and device required' });
-    return;
-  }
-  if (typeof username !== 'string' || !/^.{3,20}$/.test(username)) {
-    res.status(400).json({ error: 'Username must be 3-20 characters' });
-    return;
-  }
-
-  try {
-    const result = await startForgotPassword(username, deviceId, getUserAgentFromRequest(req));
-    if (!result.ok) {
-      res.json({
-        success: false,
-        reason: result.reason,
-        allowPasswordSet: result.allowPasswordSet ?? false,
-      });
-      return;
-    }
-    res.json({
-      success: true,
-      challenge: result.challenge,
-      expiresInSeconds: result.expiresInSeconds,
-    });
-  } catch (err: any) {
-    console.error('[Auth] forgot-password/start error:', err);
-    res.status(500).json({ error: 'Forgot-password start failed' });
-  }
-});
-
-
-
-
-
-
-
-
-router.post('/forgot-password/change', authLimiter, async (req: Request, res: Response) => {
-  const { challenge, new_password } = req.body || {};
-  const deviceId = getDeviceIdFromRequest(req);
-
-  if (!challenge || !new_password || !deviceId) {
-    res.status(400).json({ error: 'challenge, new_password, and device required' });
-    return;
-  }
-  if (typeof challenge !== 'string' || typeof new_password !== 'string') {
-    res.status(400).json({ error: 'Invalid input shape' });
-    return;
-  }
-
-  try {
-    const result = await completeForgotPassword(challenge, deviceId, new_password);
-    if (!result.ok) {
-      const status = result.reason === 'password_too_short' ? 400 : 401;
-      res.status(status).json({ error: result.reason });
-      return;
-    }
-    setSessionCookies(req, res, {
-      access_token: result.access_token,
-      refresh_token: result.refresh_token,
-    });
-    res.json({ user: result.user });
-  } catch (err: any) {
-    console.error('[Auth] forgot-password/change error:', err);
-    res.status(500).json({ error: 'Forgot-password change failed' });
-  }
-});
 
 router.post('/forgot-password/send-code', authLimiter, async (req: Request, res: Response) => {
   const { username } = req.body || {};

@@ -2,7 +2,7 @@ import { timingSafeEqual } from 'crypto';
 import jwt from 'jsonwebtoken';
 import { env } from './env.js';
 import { fetchAll, fetchOne, tx } from './db.js';
-import { signAccessToken, signRefreshToken, AuthResult } from './auth.js';
+import { signAccessToken, signRefreshToken, invalidatePasswordChangedAtCache, AuthResult } from './auth.js';
 
 const ADMIN_SECRET = env.ADMIN_SECRET || '';
 export const ADMIN_TOKEN_TTL_SECONDS = 15 * 60;
@@ -70,8 +70,12 @@ export async function adminSearchAccounts(q: string): Promise<AdminAccountRow[]>
 
 export async function adminDeleteAccount(userId: string): Promise<boolean> {
   try {
-    await tx(async (client) => {
-      await client.query(`DELETE FROM profiles WHERE id = $1 AND is_system = FALSE`, [userId]);
+    const deleted = await tx(async (client) => {
+      const res = await client.query(
+        `DELETE FROM profiles WHERE id = $1 AND is_system = FALSE`,
+        [userId],
+      );
+      if ((res.rowCount ?? 0) === 0) return false;
       await client.query(
         `DELETE FROM conversations
           WHERE is_group = FALSE
@@ -79,7 +83,9 @@ export async function adminDeleteAccount(userId: string): Promise<boolean> {
               SELECT 1 FROM participants p WHERE p.conversation_id = conversations.id
             )`,
       );
+      return true;
     });
+    if (deleted) invalidatePasswordChangedAtCache(userId);
     return true;
   } catch (err: any) {
     console.error('[admin] deleteAccount failed:', err?.message || err);
