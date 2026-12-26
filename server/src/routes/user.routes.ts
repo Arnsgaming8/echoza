@@ -33,6 +33,16 @@ router.get('/me', async (req: Request, res: Response) => {
 
 
 router.get('/search', async (req: Request, res: Response) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  const decoded = await verifyAccessToken(authHeader.slice(7));
+  if (!decoded) {
+    res.status(401).json({ error: 'Invalid token' });
+    return;
+  }
   const { q } = req.query;
   if (!q || typeof q !== 'string') {
     res.json([]);

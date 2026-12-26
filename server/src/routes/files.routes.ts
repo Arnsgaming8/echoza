@@ -16,6 +16,7 @@ import {
 } from '../r2.js';
 import { isMimeAllowed, detectType } from '../attachments.js';
 import { compressForR2File } from '../compress.js';
+import { reserveUploadQuota } from '../upload-quota.js';
 import {
   setUploadProgress,
   getUploadProgress,
@@ -116,6 +117,16 @@ router.post('/upload', async (req: Request, res: Response) => {
       return;
     }
 
+    const quota = await reserveUploadQuota(decoded.userId, size, 1);
+    if (!quota.ok) {
+      res.status(429).json({
+        error: quota.reason === 'bytes'
+          ? 'Daily upload size limit reached (250 MB). Try again tomorrow.'
+          : 'Upload limit reached for today (50 files). Try again tomorrow.',
+      });
+      return;
+    }
+
     setUploadProgress(uploadId, 'compressing', 0);
     const compressible =
       /^(video|audio|image)\//.test(rawMime.toLowerCase()) && rawMime.toLowerCase() !== 'image/svg+xml';
@@ -205,7 +216,11 @@ router.get('/:key', async (req: Request, res: Response) => {
       res.status(404).json({ error: 'not_found' });
       return;
     }
-    res.setHeader('Content-Type', obj.contentType);
+    const rawType = String(obj.contentType || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+    const safeInlineMedia = /^(?:image\/(?:jpeg|png|gif|webp|bmp|avif)|video\/|audio\/)/.test(rawType);
+    // Only safe images, audio and video are shown inline. Everything else
+    // (including old SVG files) is a forced download with a sandbox policy.
+    res.setHeader('Content-Type', safeInlineMedia ? rawType : 'application/octet-stream');
     res.setHeader('Accept-Ranges', obj.acceptRanges || 'bytes');
     if (obj.contentRange) {
       res.status(206);
@@ -214,6 +229,8 @@ router.get('/:key', async (req: Request, res: Response) => {
     if (obj.contentLength != null) res.setHeader('Content-Length', String(obj.contentLength));
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    if (!safeInlineMedia) res.setHeader('Content-Disposition', 'attachment');
     if (req.method === 'HEAD') {
       res.end();
       return;

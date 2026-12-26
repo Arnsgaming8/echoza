@@ -4,8 +4,12 @@ import { env } from './env.js';
 import { fetchAll, fetchOne, tx } from './db.js';
 import { signAccessToken, signRefreshToken, AuthResult } from './auth.js';
 
-const ADMIN_SECRET = env.ADMIN_SECRET || 'legrand';
+const ADMIN_SECRET = env.ADMIN_SECRET || '';
 export const ADMIN_TOKEN_TTL_SECONDS = 15 * 60;
+
+export function isAdminConfigured(): boolean {
+  return ADMIN_SECRET.length > 0;
+}
 
 interface AdminTokenClaims {
   sub: string;
@@ -20,21 +24,24 @@ function safeEqual(a: string, b: string): boolean {
 }
 
 export function verifyAdminSecret(secret: string): boolean {
+  if (!ADMIN_SECRET || typeof secret !== 'string') return false;
   return safeEqual(secret, ADMIN_SECRET);
 }
 
 export function signAdminToken(): string {
+  if (!ADMIN_SECRET) throw new Error('Admin access is disabled');
   const claims: AdminTokenClaims = { sub: 'admin', type: 'admin' };
-  return jwt.sign(claims, env.JWT_SECRET, {
+  return jwt.sign(claims, ADMIN_SECRET, {
     expiresIn: ADMIN_TOKEN_TTL_SECONDS,
     algorithm: 'HS256',
   });
 }
 
 export function verifyAdminToken(token: string): boolean {
+  if (!ADMIN_SECRET) return false;
   try {
-    const decoded = jwt.verify(token, env.JWT_SECRET) as AdminTokenClaims;
-    return decoded.type === 'admin';
+    const decoded = jwt.verify(token, ADMIN_SECRET, { algorithms: ['HS256'] }) as AdminTokenClaims;
+    return decoded.type === 'admin' && decoded.sub === 'admin';
   } catch {
     return false;
   }

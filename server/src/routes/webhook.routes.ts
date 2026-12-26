@@ -45,7 +45,8 @@ function markSeen(id: string): boolean {
 
 function verifySvixSignature(rawBody: Buffer | undefined, headers: Record<string, unknown>): boolean {
   const webhookSecret = getWebhookSecret();
-  if (!webhookSecret) return true;
+  // Fail closed: if the signing secret is missing, never trust the event.
+  if (!webhookSecret) return false;
   const id = String(headers['svix-id'] || '');
   const timestamp = String(headers['svix-timestamp'] || '');
   const signature = String(headers['svix-signature'] || '');

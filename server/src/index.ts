@@ -37,6 +37,7 @@ import userRoutes from './routes/user.routes.js';
 import pushRoutes from './routes/push.routes.js';
 import adminRoutes from './routes/admin.routes.js';
 import filesRoutes from './routes/files.routes.js';
+import { reserveUploadQuota, estimateBase64Bytes } from './upload-quota.js';
 
 
 
@@ -176,7 +177,7 @@ async function main() {
   const httpServer = createServer(app);
   const io = new SocketServer(httpServer, {
     cors: { origin: [...ALLOWED_ORIGINS], methods: ['GET', 'POST'] },
-    maxHttpBufferSize: 50 * 1024 * 1024,
+    maxHttpBufferSize: 20 * 1024 * 1024,
     pingTimeout: 8000,
     pingInterval: 4000,
     connectTimeout: 8000,
@@ -189,7 +190,7 @@ async function main() {
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", "'unsafe-inline'", 'https://www.google.com', 'https://www.gstatic.com'],
+        scriptSrc: ["'self'", "'sha256-Dox1YugMSLxii+bQ2CIddc3WCFpQrRGJlqOV0G1OGrk='", 'https://www.google.com', 'https://www.gstatic.com'],
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com', 'https://api.fontshare.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com', 'https://cdn.fontshare.com', 'data:'],
         imgSrc: ["'self'", 'data:', 'blob:', ...R2_SRC],
@@ -207,15 +208,7 @@ async function main() {
   
   app.set('trust proxy', 1);
   app.use(cors({ origin: [...ALLOWED_ORIGINS] }));
-  app.use(express.json({
-    limit: '50mb',
-    verify: (req: any, _res, buf) => {
-      if (req.path === '/api/webhooks/resend') (req as any).rawBody = buf;
-    },
-  }));
 
-  
-  
   app.use((req, res, next) => {
     if (isFilterCrawlerRequest(req)) {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -226,41 +219,42 @@ async function main() {
     next();
   });
 
-  app.use('/api/webhooks/resend', webhookRoutes);
+  // Rate-limit before parsing JSON bodies so large request bodies are cheap.
   app.use('/api', globalApiLimiter);
+
+  // Webhook needs the raw body for signature verification. Keep it small.
+  app.use('/api/webhooks/resend', express.json({
+    limit: '1mb',
+    verify: (req: any, _res, buf) => {
+      (req as any).rawBody = buf;
+    },
+  }), webhookRoutes);
+
+  // Uploads can be larger. Require a bearer header before reading the body;
+  // the upload route verifies the token itself.
+  app.use('/api/uploads', async (req, res, next) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const decoded = await verifyAccessToken(authHeader.slice(7));
+    if (!decoded) {
+      res.status(401).json({ error: 'Invalid token' });
+      return;
+    }
+    (req as any).authUserId = decoded.userId;
+    next();
+  }, express.json({ limit: '50mb' }));
+
+  // All other API JSON bodies stay small.
+  app.use('/api', express.json({ limit: '1mb' }));
 
   app.use('/api/auth', authRoutes);
   app.use('/api/users', userRoutes);
   app.use('/api/push', pushRoutes);
   app.use('/api/admin', adminRoutes);
   app.use('/api/files', filesRoutes);
-
-  
-  
-  
-  
-  
-  
-  
-  
-  const uploadCounts = new Map<string, { day: string; count: number }>();
-  const UPLOAD_DAY_LIMIT = 50;
-  function checkUploadLimit(userId: string): boolean {
-    const today = new Date().toISOString().slice(0, 10);
-    if (uploadCounts.size > 1000) {
-      for (const [k, v] of uploadCounts) {
-        if (v.day !== today) uploadCounts.delete(k);
-      }
-    }
-    const entry = uploadCounts.get(userId);
-    if (!entry || entry.day !== today) {
-      uploadCounts.set(userId, { day: today, count: 1 });
-      return true;
-    }
-    if (entry.count >= UPLOAD_DAY_LIMIT) return false;
-    entry.count += 1;
-    return true;
-  }
 
   app.post('/api/uploads', async (req, res) => {
     const authHeader = req.headers.authorization;
@@ -273,13 +267,18 @@ async function main() {
       res.status(401).json({ error: 'Invalid token' });
       return;
     }
-    if (!checkUploadLimit(decoded.userId)) {
-      res.status(429).json({ error: 'Upload limit reached for today (50 files)' });
-      return;
-    }
     const { data, mime, name } = req.body || {};
     if (typeof data !== 'string' || !data) {
       res.status(400).json({ error: 'Missing file data' });
+      return;
+    }
+    const quota = await reserveUploadQuota(decoded.userId, estimateBase64Bytes(data), 1);
+    if (!quota.ok) {
+      res.status(429).json({
+        error: quota.reason === 'bytes'
+          ? 'Daily upload size limit reached (250 MB). Try again tomorrow.'
+          : 'Upload limit reached for today (50 files). Try again tomorrow.',
+      });
       return;
     }
     try {
@@ -308,8 +307,11 @@ async function main() {
     }
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    if (rel.toLowerCase().endsWith('.svg')) {
-      
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    const lowerRel = rel.toLowerCase();
+    const safeInline = /\.(jpe?g|png|gif|webp|bmp|avif|mp4|webm|ogv|mov|avi|mkv|3gp|ts|mp3|wav|ogg|aac|m4a|flac|weba)$/.test(lowerRel);
+    if (!safeInline) {
+      res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader('Content-Disposition', 'attachment');
     }
     res.sendFile(abs, (err) => {
@@ -337,7 +339,8 @@ async function main() {
         });
         return;
       }
-      res.status(503).json({ status: 'unreachable', message: e?.message });
+      console.error('[db-status] ping failed:', e?.message || e);
+      res.status(503).json({ status: 'unreachable', message: 'Database is unreachable. Please try again later.' });
     }
   });
 
@@ -536,7 +539,17 @@ async function main() {
 
   
   
-  app.post('/api/call/diag', (req, res) => {
+  app.post('/api/call/diag', async (req, res) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const decoded = await verifyAccessToken(authHeader.slice(7));
+    if (!decoded) {
+      res.status(401).json({ error: 'Invalid token' });
+      return;
+    }
     try {
       console.log('[call:diag]', JSON.stringify(req.body).slice(0, 1200));
     } catch {}

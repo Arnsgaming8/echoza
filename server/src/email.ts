@@ -3,6 +3,15 @@ import { env } from './env.js';
 
 let resend: Resend | null = null;
 
+function escapeHtml(value: string): string {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function initEmail(): void {
   if (!env.RESEND_API_KEY) {
     console.warn('[email] RESEND_API_KEY not set — email alerts disabled.');
@@ -67,7 +76,7 @@ export async function sendPasswordResetCode(email: string, username: string, cod
       subject: 'Your Echoza password reset code',
       html: `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;padding:20px">
 <h2>Reset your password</h2>
-<p>Hi <strong>${username}</strong>,</p>
+<p>Hi <strong>${escapeHtml(username)}</strong>,</p>
 <p>Someone requested a password reset for your Echoza account. Use the code below:</p>
 <div style="background:#f4f4f4;border-radius:8px;padding:16px;text-align:center;margin:20px 0">
   <span style="font-size:32px;font-weight:bold;letter-spacing:6px;color:#3A7BFF">${code}</span>

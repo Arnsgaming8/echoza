@@ -28,11 +28,16 @@ function accountKey(username: string, ip: string): string {
 }
 
 export function checkAccountLock(username: string, ip: string): { locked: boolean; retryAfterMs: number } {
-  const entry = accountFails.get(accountKey(username, ip));
+  const key = accountKey(username, ip);
+  const entry = accountFails.get(key);
   if (!entry) return { locked: false, retryAfterMs: 0 };
-  const remaining = entry.lockedUntil - Date.now();
-  if (remaining > 0) return { locked: true, retryAfterMs: remaining };
-  accountFails.delete(accountKey(username, ip));
+  const now = Date.now();
+  if (entry.lockedUntil > now) {
+    return { locked: true, retryAfterMs: entry.lockedUntil - now };
+  }
+  // A lock that has expired starts a fresh count. A zero lockedUntil means
+  // the failure count is still building and must not be discarded.
+  if (entry.lockedUntil !== 0) accountFails.delete(key);
   return { locked: false, retryAfterMs: 0 };
 }
 
@@ -40,7 +45,10 @@ export function recordAccountFailure(username: string, ip: string): { locked: bo
   const key = accountKey(username, ip);
   const now = Date.now();
   const entry = accountFails.get(key);
-  const count = entry && entry.lockedUntil <= now ? 0 : entry?.count || 0;
+  if (entry && entry.lockedUntil > now) {
+    return { locked: true, retryAfterMs: entry.lockedUntil - now };
+  }
+  const count = entry && entry.lockedUntil === 0 ? entry.count : 0;
   const next = count + 1;
   if (next >= ACCOUNT_LOCK_MAX_FAILS) {
     accountFails.set(key, { count: next, lockedUntil: now + ACCOUNT_LOCK_WINDOW_MS });
@@ -54,11 +62,11 @@ export function clearAccountFailures(username: string, ip: string): void {
   accountFails.delete(accountKey(username, ip));
 }
 
-export function getRequestIp(req: { ip?: string; headers?: Record<string, string | string[] | undefined> }): string {
-  const fwd = req.headers?.['x-forwarded-for'];
-  const first = Array.isArray(fwd) ? fwd[0] : fwd;
-  if (typeof first === 'string' && first.length > 0) return first.split(',')[0].trim();
-  return req.ip || '';
+export function getRequestIp(req: { ip?: string; socket?: { remoteAddress?: string } }): string {
+  // req.ip uses Express's trust-proxy setting, so its value comes from the
+  // trusted proxy hop. Never read the first X-Forwarded-For value: the caller
+  // can spoof that value.
+  return req.ip || req.socket?.remoteAddress || '';
 }
 
 const SOCKET_BUCKET_CAPACITY = 60;
