@@ -310,7 +310,7 @@ export default function Login() {
         return;
       }
 
-      login(data.token, data.refresh_token, data.user);
+      login(data.user);
       if ((window.navigator as any).standalone) {
         window.location.href = postLoginRedirect;
       } else {
@@ -386,8 +386,8 @@ export default function Login() {
       {forgotOpen && (
         <ForgotPasswordModal
           onClose={() => setForgotOpen(false)}
-          onSuccess={(token, refreshToken, user) => {
-            login(token, refreshToken, user);
+          onSuccess={(user) => {
+            login(user);
             setForgotOpen(false);
             if ((window.navigator as any).standalone) {
               window.location.href = postLoginRedirect;
@@ -400,8 +400,8 @@ export default function Login() {
       {adminOpen && (
         <AdminModal
           onClose={() => setAdminOpen(false)}
-          onSuccess={(token, refreshToken, user) => {
-            login(token, refreshToken, user);
+          onSuccess={(user) => {
+            login(user);
             setAdminOpen(false);
             if ((window.navigator as any).standalone) {
               window.location.href = '/dashboard';
@@ -441,7 +441,7 @@ function ForgotPasswordModal({
   onSuccess,
 }: {
   onClose: () => void;
-  onSuccess: (token: string, refreshToken: string, user: any) => void;
+  onSuccess: (user: any) => void;
 }) {
   const [step, setStep] = useState<ForgotStep>({ kind: 'enter-username' });
   const [username, setUsername] = useState('');
@@ -526,8 +526,8 @@ function ForgotPasswordModal({
         }),
       );
       const data = await res.json();
-      if (res.ok && data?.token && data?.refresh_token && data?.user) {
-        onSuccess(data.token, data.refresh_token, data.user);
+      if (res.ok && data?.user) {
+        onSuccess(data.user);
         return;
       }
       
@@ -769,7 +769,7 @@ function AdminModal({
   onSuccess,
 }: {
   onClose: () => void;
-  onSuccess: (token: string, refreshToken: string, user: any) => void;
+  onSuccess: (user: any) => void;
 }) {
   const [step, setStep] = useState<AdminStep>({ kind: 'enter-secret' });
   const [secret, setSecret] = useState('');
@@ -863,11 +863,11 @@ function AdminModal({
         body: JSON.stringify({ userId: account.id }),
       });
       const data = await res.json();
-      if (!res.ok || !data?.token) {
+      if (!res.ok || !data?.user) {
         setStepError(data?.error || 'Could not access account');
         return;
       }
-      onSuccess(data.token, data.refresh_token, data.user);
+      onSuccess(data.user);
     } catch {
       setStepError('Connection error. Please try again.');
     } finally {

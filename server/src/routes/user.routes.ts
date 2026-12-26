@@ -1,20 +1,14 @@
 import { Router, Request, Response } from 'express';
-import { verifyAccessToken } from '../auth.js';
+import { getRequestAuth } from '../http-auth.js';
 import { fetchAll } from '../db.js';
 
 const router = Router();
 
 
 router.get('/me', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader) {
-    res.status(401).json({ error: 'No token provided' });
-    return;
-  }
-  const token = authHeader.split(' ')[1];
-  const decoded = await verifyAccessToken(token);
+  const decoded = await getRequestAuth(req);
   if (!decoded) {
-    res.status(401).json({ error: 'Invalid token' });
+    res.status(401).json({ error: 'Not signed in' });
     return;
   }
   const profile = await fetchAll<{ id: string; username: string; avatar: string; email: string | null }>(
@@ -33,14 +27,9 @@ router.get('/me', async (req: Request, res: Response) => {
 
 
 router.get('/search', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Unauthorized' });
-    return;
-  }
-  const decoded = await verifyAccessToken(authHeader.slice(7));
+  const decoded = await getRequestAuth(req);
   if (!decoded) {
-    res.status(401).json({ error: 'Invalid token' });
+    res.status(401).json({ error: 'Not signed in' });
     return;
   }
   const { q } = req.query;

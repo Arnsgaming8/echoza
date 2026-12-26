@@ -376,6 +376,36 @@ export async function loginUser(
 
 
 
+export async function issueSessionForUser(userId: string): Promise<AuthResult | null> {
+  const profile = await fetchOne<{
+    id: string;
+    username: string;
+    avatar: string;
+    last_sign_in_at: string | null;
+  }>(
+    `SELECT id, username, avatar, last_sign_in_at FROM profiles WHERE id = $1`,
+    [userId],
+  );
+  if (!profile) return null;
+
+  const refresh = signRefreshToken(profile.id);
+  await fetchOne(
+    `INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
+    [profile.id, refresh.hash, refresh.expiresAt],
+  );
+  const access = signAccessToken(profile.id, profile.username, profile.last_sign_in_at);
+  return {
+    access_token: access,
+    refresh_token: refresh.plaintext,
+    user: {
+      id: profile.id,
+      username: profile.username,
+      avatar: profile.avatar,
+      online: false,
+    },
+  };
+}
+
 export async function getOrCreateDirectConversation(
   userAId: string,
   userBId: string,

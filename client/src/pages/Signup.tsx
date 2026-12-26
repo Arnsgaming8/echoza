@@ -179,7 +179,7 @@ export default function Signup() {
         return;
       }
 
-      login(data.token, data.refresh_token, data.user);
+      login(data.user);
       try {
         localStorage.setItem('echoza-accountCreatedAt', new Date().toISOString());
         localStorage.removeItem('echoza-inactivityBannerDismissed');

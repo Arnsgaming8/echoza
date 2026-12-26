@@ -6,7 +6,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { Transform } from 'stream';
 import { pipeline } from 'stream/promises';
-import { verifyAccessToken } from '../auth.js';
+import { getRequestAuth } from '../http-auth.js';
 import {
   isR2Configured,
   getR2Object,
@@ -46,14 +46,9 @@ function safeFileName(raw: string): string {
 // Direct upload endpoint: the client sends the raw file body for files over 10 MB.
 // The body is streamed to a temp file, compressed, then streamed to R2.
 router.post('/upload', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Unauthorized' });
-    return;
-  }
-  const decoded = await verifyAccessToken(authHeader.slice(7));
+  const decoded = await getRequestAuth(req);
   if (!decoded) {
-    res.status(401).json({ error: 'Invalid token' });
+    res.status(401).json({ error: 'Not signed in' });
     return;
   }
 

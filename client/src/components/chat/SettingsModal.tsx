@@ -878,10 +878,9 @@ export default function SettingsModal({ onClose }: SettingsModalProps) {
     setNotifMsg(null);
     setNotifBusy(true);
     try {
-      const token = localStorage.getItem('echoza-token');
       const r = await fetch(apiUrl('/api/push/test'), {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        credentials: 'same-origin',
       });
       const data = await r.json();
       if (!r.ok) {
@@ -912,12 +911,11 @@ export default function SettingsModal({ onClose }: SettingsModalProps) {
     setError('');
 
     try {
-      const token = localStorage.getItem('echoza-token');
       const res = await fetch(apiUrl('/api/auth/delete-account'), {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ password: cleanPassword }),
       });

@@ -15,9 +15,7 @@ import helmet from 'helmet';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { existsSync } from 'fs';
-import {
-  verifyAccessToken,
-} from './auth.js';
+import { getRequestAuth } from './http-auth.js';
 import { env, logEnvSanity } from './env.js';
 import { pingDb, fetchAll } from './db.js';
 import { decryptMessage } from './message-crypto.js';
@@ -176,7 +174,7 @@ async function main() {
   const app = express();
   const httpServer = createServer(app);
   const io = new SocketServer(httpServer, {
-    cors: { origin: [...ALLOWED_ORIGINS], methods: ['GET', 'POST'] },
+    cors: { origin: [...ALLOWED_ORIGINS], methods: ['GET', 'POST'], credentials: true },
     maxHttpBufferSize: 20 * 1024 * 1024,
     pingTimeout: 8000,
     pingInterval: 4000,
@@ -209,7 +207,7 @@ async function main() {
   
   
   app.set('trust proxy', 1);
-  app.use(cors({ origin: [...ALLOWED_ORIGINS] }));
+  app.use(cors({ origin: [...ALLOWED_ORIGINS], credentials: true }));
 
   app.use((req, res, next) => {
     if (isFilterCrawlerRequest(req)) {
@@ -232,17 +230,12 @@ async function main() {
     },
   }), webhookRoutes);
 
-  // Uploads can be larger. Require a bearer header before reading the body;
-  // the upload route verifies the token itself.
+  // Uploads can be larger. Require a signed-in session before reading the body;
+  // the upload route checks the session again.
   app.use('/api/uploads', async (req, res, next) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Unauthorized' });
-      return;
-    }
-    const decoded = await verifyAccessToken(authHeader.slice(7));
+    const decoded = await getRequestAuth(req);
     if (!decoded) {
-      res.status(401).json({ error: 'Invalid token' });
+      res.status(401).json({ error: 'Not signed in' });
       return;
     }
     (req as any).authUserId = decoded.userId;
@@ -259,14 +252,9 @@ async function main() {
   app.use('/api/files', filesRoutes);
 
   app.post('/api/uploads', async (req, res) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Unauthorized' });
-      return;
-    }
-    const decoded = await verifyAccessToken(authHeader.slice(7));
+    const decoded = await getRequestAuth(req);
     if (!decoded) {
-      res.status(401).json({ error: 'Invalid token' });
+      res.status(401).json({ error: 'Not signed in' });
       return;
     }
     const { data, mime, name } = req.body || {};
@@ -347,14 +335,9 @@ async function main() {
   });
 
   app.post('/api/heartbeat', async (req, res) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Unauthorized' });
-      return;
-    }
-    const decoded = await verifyAccessToken(authHeader.slice(7));
+    const decoded = await getRequestAuth(req);
     if (!decoded) {
-      res.status(401).json({ error: 'Invalid token' });
+      res.status(401).json({ error: 'Not signed in' });
       return;
     }
     
@@ -369,14 +352,9 @@ async function main() {
   
   
   app.get('/api/calls/pending', async (req, res) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Unauthorized' });
-      return;
-    }
-    const decoded = await verifyAccessToken(authHeader.slice(7));
+    const decoded = await getRequestAuth(req);
     if (!decoded) {
-      res.status(401).json({ error: 'Invalid token' });
+      res.status(401).json({ error: 'Not signed in' });
       return;
     }
     const entry = getPendingCallForUser(decoded.userId);
@@ -396,14 +374,9 @@ async function main() {
   });
 
   app.get('/api/conversations', async (req, res) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Unauthorized' });
-      return;
-    }
-    const decoded = await verifyAccessToken(authHeader.slice(7));
+    const decoded = await getRequestAuth(req);
     if (!decoded) {
-      res.status(401).json({ error: 'Invalid token' });
+      res.status(401).json({ error: 'Not signed in' });
       return;
     }
     const userId = decoded.userId;
@@ -539,26 +512,12 @@ async function main() {
     }
   });
 
-  
-  
-  app.post('/api/call/diag', async (req, res) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Unauthorized' });
-      return;
-    }
-    const decoded = await verifyAccessToken(authHeader.slice(7));
+  app.get('/api/ice-config', async (req, res) => {
+    const decoded = await getRequestAuth(req);
     if (!decoded) {
-      res.status(401).json({ error: 'Invalid token' });
+      res.status(401).json({ error: 'Not signed in' });
       return;
     }
-    try {
-      console.log('[call:diag]', JSON.stringify(req.body).slice(0, 1200));
-    } catch {}
-    res.json({ ok: true });
-  });
-
-  app.get('/api/ice-config', (_req, res) => {
     const turnUrl = env.TURN_URL;
     
     
@@ -607,62 +566,6 @@ async function main() {
     }
 
     res.json({ iceServers });
-  });
-
-  app.get('/api/debug/ice-test', (_req, res) => {
-    
-    
-    res.setHeader(
-      'Content-Security-Policy',
-      "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'",
-    );
-    res.send(`<!DOCTYPE html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ICE Test</title><style>body{font-family:monospace;background:#111;color:#0f0;padding:16px;font-size:14px}
-pre{white-space:pre-wrap;word-break:break-all}.relay{color:#0ff}.host{color:#0f0}.srflx{color:#ff0}.error{color:#f00}.info{color:#888}
-button{background:#0f0;color:#000;border:none;padding:8px 16px;cursor:pointer;margin:4px}#status{margin:8px 0}hr{border-color:#333}</style>
-</head><body><h3>ICE / TURN Diagnostic Tool</h3>
-<button onclick="runTest()">Test (all candidates)</button>
-<button onclick="runTest(true)">Test (relay only)</button>
-<button onclick="clearLog()">Clear</button>
-<div id="status">Ready. Click a test button to begin.</div><hr><pre id="log"></pre>
-<script>
-let pc1=null,pc2=null;const log=document.getElementById('log'),status=document.getElementById('status');
-function addLog(msg,cls=''){log.innerHTML+='<span class="'+cls+'">'+new Date().toISOString().slice(11,19)+' '+msg+'</span>\\n';}
-function clearLog(){log.innerHTML='';}
-async function fetchIceServers(){const r=await fetch('/api/ice-config');const d=await r.json();
- addLog('ICE servers from server:','info');d.iceServers.forEach(s=>addLog('  '+JSON.stringify(s.urls)+(s.username?' (auth)':''),'info'));return d.iceServers;}
-async function runTest(relayOnly=false){
- clearLog();status.textContent='Running...';const iceServers=await fetchIceServers();
- const config={iceServers};if(relayOnly){config.iceTransportPolicy='relay';addLog('*** RELAY-ONLY MODE ***','info');}
- addLog('--- Creating PeerConnection 1 ---','info');pc1=new RTCPeerConnection(config);let pc1Candidates=[],pc2Candidates=[];
- pc1.onicecandidate=e=>{if(e.candidate){pc1Candidates.push(e.candidate);
-  const type=e.candidate.type||e.candidate.candidate.split(' ')[7];
-  const cls=type==='relay'?'relay':type==='srflx'?'srflx':'host';
-  addLog('PC1 candidate: '+e.candidate.candidate,cls);if(pc2.localDescription&&pc2.remoteDescription){pc2.addIceCandidate(e.candidate).catch(()=>{});}
- }else addLog('PC1: all candidates gathered','info');};
- pc1.oniceconnectionstatechange=()=>{
-  addLog('PC1 state: '+pc1.iceConnectionState,pc1.iceConnectionState==='connected'?'relay':pc1.iceConnectionState==='failed'?'error':'info');
-  if(['connected','completed'].includes(pc1.iceConnectionState)){status.textContent='CONNECTED!';status.style.color='#0f0';}
-  if(pc1.iceConnectionState==='failed'){status.textContent='FAILED';status.style.color='#f00';}};
- pc1.onicecandidateerror=e=>addLog('PC1 candidate error: code='+e.errorCode+' text='+(e.errorText||'')+' url='+e.url,'error');
- addLog('--- Creating PeerConnection 2 ---','info');pc2=new RTCPeerConnection({iceServers});
- pc2.onicecandidate=e=>{if(e.candidate){pc2Candidates.push(e.candidate);
-  const type=e.candidate.type||e.candidate.candidate.split(' ')[7];
-  const cls=type==='relay'?'relay':type==='srflx'?'srflx':'host';
-  addLog('PC2 candidate: '+e.candidate.candidate,cls);if(pc1.localDescription&&pc1.remoteDescription){pc1.addIceCandidate(e.candidate).catch(()=>{});}
- }else addLog('PC2: all candidates gathered','info');};
- pc2.oniceconnectionstatechange=()=>addLog('PC2 state: '+pc2.iceConnectionState,pc2.iceConnectionState==='connected'?'relay':pc2.iceConnectionState==='failed'?'error':'info');
- pc2.onicecandidateerror=e=>addLog('PC2 candidate error: code='+e.errorCode+' text='+(e.errorText||'')+' url='+e.url,'error');
- const dc=pc1.createDataChannel('test');pc2.ondatachannel=e=>addLog('PC2: data channel received','info');
- try{
-  addLog('--- Creating offer ---','info');const offer=await pc1.createOffer();await pc1.setLocalDescription(offer);
-  addLog('PC1 local description set (type='+offer.type+')','info');
-  await pc2.setRemoteDescription(offer);const answer=await pc2.createAnswer();await pc2.setLocalDescription(answer);
-  addLog('PC2 local description set (type='+answer.type+')','info');
-  await pc1.setRemoteDescription(answer);addLog('--- ICE negotiation complete, waiting for connection... ---','info');
- }catch(err){addLog('ERROR: '+err.message,'error');status.textContent='Error: '+err.message;status.style.color='#f00';}}
-</script></body></html>`);
   });
 
   

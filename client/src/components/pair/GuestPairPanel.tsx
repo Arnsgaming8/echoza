@@ -255,7 +255,7 @@ function ErrorMessage({ status, customText }: { status: PairStatus; customText?:
 export default function GuestPairPanel() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
-  const { login, logout, user, isAuthenticated } = useAuth();
+  const { login, user, isAuthenticated } = useAuth();
   const [status, setStatus] = useState<PairStatus>('connecting');
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
@@ -316,22 +316,40 @@ export default function GuestPairPanel() {
 
     sock.on('pair:result', (data: any) => {
       if (data?.ok) {
-        setStatus('approved');
-        setTargetUsername(data?.user?.username || '');
-        const u: UserRecord = {
-          id: data.user.id,
-          username: data.user.username,
-          avatar: data.user.avatar || '',
-          online: false,
-        };
-        if (user && user.id !== u.id) {
-          logout();
-        }
-        login(data.access_token, data.refresh_token, u);
-        setTimeout(() => {
-          navigate('/dashboard', { replace: true });
-        }, 700);
-        sock.disconnect();
+        void (async () => {
+          try {
+            const ex = await fetch(apiUrl('/api/auth/pair-exchange'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              credentials: 'same-origin',
+              body: JSON.stringify({ ticket: data.pair_ticket }),
+            });
+            const exData = await ex.json().catch(() => null);
+            if (!ex.ok || !exData?.user) {
+              setStatus('error');
+              setError(exData?.error || 'Could not finish sign-in.');
+              sock.disconnect();
+              return;
+            }
+            setStatus('approved');
+            setTargetUsername(exData.user.username || '');
+            const u: UserRecord = {
+              id: exData.user.id,
+              username: exData.user.username,
+              avatar: exData.user.avatar || '',
+              online: false,
+            };
+            login(u);
+            setTimeout(() => {
+              navigate('/dashboard', { replace: true });
+            }, 700);
+            sock.disconnect();
+          } catch {
+            setStatus('error');
+            setError('Could not finish sign-in.');
+            sock.disconnect();
+          }
+        })();
       } else {
         if (data?.reason === 'denied') setStatus('denied');
         else if (data?.reason === 'expired') setStatus('expired');

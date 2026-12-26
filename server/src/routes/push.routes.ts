@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import webpush from 'web-push';
 import { randomBytes } from 'node:crypto';
 import { fetchAll, fetchOne } from '../db.js';
-import { verifyAccessToken } from '../auth.js';
+import { getRequestAuth } from '../http-auth.js';
 import { getVapidKeys } from '../vapid.js';
 
 const router = Router();
@@ -26,15 +26,9 @@ router.get('/vapid-public-key', (_req: Request, res: Response) => {
 
 router.post('/subscribe', async (req: Request, res: Response) => {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'No token provided' });
-      return;
-    }
-    const token = authHeader.split(' ')[1];
-    const decoded = await verifyAccessToken(token);
+    const decoded = await getRequestAuth(req);
     if (!decoded) {
-      res.status(401).json({ error: 'Invalid token' });
+      res.status(401).json({ error: 'Not signed in' });
       return;
     }
 
@@ -79,15 +73,9 @@ router.post('/subscribe', async (req: Request, res: Response) => {
 });
 
 router.post('/unsubscribe', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'No token provided' });
-    return;
-  }
-  const token = authHeader.split(' ')[1];
-  const decoded = await verifyAccessToken(token);
+  const decoded = await getRequestAuth(req);
   if (!decoded) {
-    res.status(401).json({ error: 'Invalid token' });
+    res.status(401).json({ error: 'Not signed in' });
     return;
   }
 
@@ -106,15 +94,9 @@ router.post('/unsubscribe', async (req: Request, res: Response) => {
 });
 
 router.get('/subscriptions', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'No token provided' });
-    return;
-  }
-  const token = authHeader.split(' ')[1];
-  const decoded = await verifyAccessToken(token);
+  const decoded = await getRequestAuth(req);
   if (!decoded) {
-    res.status(401).json({ error: 'Invalid token' });
+    res.status(401).json({ error: 'Not signed in' });
     return;
   }
 
@@ -138,15 +120,9 @@ router.get('/subscriptions', async (req: Request, res: Response) => {
 });
 
 router.post('/subscriptions/cleanup', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'No token provided' });
-    return;
-  }
-  const token = authHeader.split(' ')[1];
-  const decoded = await verifyAccessToken(token);
+  const decoded = await getRequestAuth(req);
   if (!decoded) {
-    res.status(401).json({ error: 'Invalid token' });
+    res.status(401).json({ error: 'Not signed in' });
     return;
   }
 
@@ -183,15 +159,9 @@ router.post('/subscriptions/cleanup', async (req: Request, res: Response) => {
 
 
 router.post('/probe', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'No token provided' });
-    return;
-  }
-  const token = authHeader.split(' ')[1];
-  const decoded = await verifyAccessToken(token);
+  const decoded = await getRequestAuth(req);
   if (!decoded) {
-    res.status(401).json({ error: 'Invalid token' });
+    res.status(401).json({ error: 'Not signed in' });
     return;
   }
   if (!getVapidKeys()) {
@@ -244,15 +214,9 @@ router.post('/probe', async (req: Request, res: Response) => {
 });
 
 router.post('/test', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'No token provided' });
-    return;
-  }
-  const token = authHeader.split(' ')[1];
-  const decoded = await verifyAccessToken(token);
+  const decoded = await getRequestAuth(req);
   if (!decoded) {
-    res.status(401).json({ error: 'Invalid token' });
+    res.status(401).json({ error: 'Not signed in' });
     return;
   }
   if (!getVapidKeys()) {

@@ -9,6 +9,7 @@
 
 import { Server as SocketServer, Socket } from 'socket.io';
 import { verifyAccessToken } from './auth.js';
+import { getAccessTokenFromCookieHeader } from './http-auth.js';
 import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import { sendPushNotification } from './routes/push.routes.js';
 import { touchActivity } from './account-deletion.js';
@@ -452,7 +453,7 @@ export function setupSocket(io: SocketServer): void {
   io.use(async (socket: AuthSocket, next) => {
     if (socket.pairSessionId) return next();
 
-    const token = socket.handshake.auth?.token;
+    const token = getAccessTokenFromCookieHeader(socket.handshake.headers.cookie);
     if (!token) return next(new Error('Authentication required'));
 
     const decoded = await verifyAccessToken(token);
@@ -486,10 +487,6 @@ export function setupSocket(io: SocketServer): void {
       lastSeen: Date.now(), hidden: true, online: false, callActive: false,
     });
     broadcastPresence(io);
-
-    socket.on('user:myIp', () => {
-      socket.emit('user:myIp', socket.handshake.address);
-    });
 
     
     

@@ -12,7 +12,10 @@ async function getIceConfig(): Promise<RTCConfiguration> {
   }
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const res = await fetch(apiUrl('/api/ice-config'), { signal: AbortSignal.timeout(5000) });
+      const res = await fetch(apiUrl('/api/ice-config'), {
+        signal: AbortSignal.timeout(5000),
+        credentials: 'same-origin',
+      });
       const data = await res.json();
       if (data?.iceServers && Array.isArray(data.iceServers) && data.iceServers.length > 0) {
         const config: RTCConfiguration = { iceServers: data.iceServers };
