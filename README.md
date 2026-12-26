@@ -4,7 +4,7 @@
 
 <h1 align="center">Echoza</h1>
 
-<p align="center"><strong>Text. Talk. Connect.</strong></p>
+<p align="center"><strong>Friends, not phones</strong></p>
 
 <p align="center">
   A free chat app for the friends without phones. Text, share files, and make audio and video calls from any browser. Install it as a PWA for notifications and home-screen access.
