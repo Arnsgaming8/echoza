@@ -190,7 +190,9 @@ async function main() {
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", "'sha256-Dox1YugMSLxii+bQ2CIddc3WCFpQrRGJlqOV0G1OGrk='", 'https://www.google.com', 'https://www.gstatic.com'],
+        // Cloudflare injects a dynamic inline challenge script into index.html,
+        // and the SEO JSON-LD block is inline. Keep unsafe-inline for scripts.
+        scriptSrc: ["'self'", "'unsafe-inline'", 'https://www.google.com', 'https://www.gstatic.com'],
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com', 'https://api.fontshare.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com', 'https://cdn.fontshare.com', 'data:'],
         imgSrc: ["'self'", 'data:', 'blob:', ...R2_SRC],
