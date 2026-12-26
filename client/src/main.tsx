@@ -16,7 +16,7 @@ if (storedVersion !== STORAGE_VERSION) {
   }
 }
 
-const SW_URL = '/sw.js?v=21';
+const SW_URL = '/sw.js?v=22';
 async function reRegisterServiceWorker() {
   const regs = await navigator.serviceWorker.getRegistrations();
   await Promise.all(regs.map(r => r.unregister()));
