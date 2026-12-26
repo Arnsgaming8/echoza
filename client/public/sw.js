@@ -29,7 +29,8 @@ function startHeartbeat() {
     if (!HEARTBEAT_TOKEN) return;
     fetch('/api/heartbeat', {
       method: 'POST',
-      headers: { 'Authorization': 'Bearer ' + HEARTBEAT_TOKEN, 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
     }).catch(() => {});
 
     HEARTBEAT_TICK_COUNT++;

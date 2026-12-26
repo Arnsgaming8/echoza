@@ -432,49 +432,40 @@ export default function Dashboard() {
         
         
         
-        const freshToken = localStorage.getItem('echoza-token');
         const freshUserId = userRef.current?.id ?? null;
-        if (freshUserId !== snapshotUserId || !freshToken) {
+        if (freshUserId !== snapshotUserId) {
           sub.unsubscribe().catch(() => {});
           return;
         }
 
-        const doSubscribe = async (tokenToUse: string): Promise<boolean> => {
+        const doSubscribe = async (): Promise<boolean> => {
           const r = await fetch(apiUrl('/api/push/subscribe'), {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: 'Bearer ' + tokenToUse,
-            },
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(sub.toJSON()),
           });
           if (r.ok) {
-            const data = await r.json().catch(() => null);
+            await r.json().catch(() => null);
             return true;
           }
-          const errBody = await r.text().catch(() => '');
-
+          await r.text().catch(() => '');
           return false;
         };
 
-        let subscribed = await doSubscribe(freshToken);
+        let subscribed = await doSubscribe();
         if (!subscribed && !cancelled) {
-          const storedRefresh = localStorage.getItem('echoza-refresh-token');
-          if (storedRefresh) {
-            try {
-              const refreshRes = await fetch(apiUrl('/api/auth/refresh'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ refresh_token: storedRefresh }),
-              });
-              if (refreshRes.ok) {
-                const refreshData = await refreshRes.json();
-                localStorage.setItem('echoza-token', refreshData.token);
-                localStorage.setItem('echoza-refresh-token', refreshData.refresh_token);
-                await doSubscribe(refreshData.token);
-              }
-            } catch {}
-          }
+          try {
+            const refreshRes = await fetch(apiUrl('/api/auth/refresh'), {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: '{}',
+            });
+            if (refreshRes.ok && !cancelled) {
+              await doSubscribe();
+            }
+          } catch {}
         }
       } catch (err) {
         if (!cancelled) console.error('Push subscribe error:', err);
@@ -990,9 +981,7 @@ export default function Dashboard() {
       
       
       if (isAboutSelf || conversationsRef.current.some(c => c.id === groupId)) {
-        const t = localStorage.getItem('echoza-token');
-        if (!t) return;
-        fetch(apiUrl('/api/conversations'), { headers: { Authorization: `Bearer ${t}` } })
+        fetch(apiUrl('/api/conversations'), { credentials: 'same-origin' })
           .then(r => r.json())
           .then(data => setConversations(dedupeConversations(data)))
           .catch(() => {});

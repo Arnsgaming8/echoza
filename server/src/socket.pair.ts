@@ -2,7 +2,8 @@ import { Server as SocketServer, Socket } from 'socket.io';
 import { v4 as uuidv4 } from 'uuid';
 import { randomBytes } from 'crypto';
 import { fetchOne } from './db.js';
-import { signAccessToken, signRefreshToken, recordDeviceFingerprint } from './auth.js';
+import { recordDeviceFingerprint } from './auth.js';
+import { createPairTicket } from './pair-tickets.js';
 import { env } from './env.js';
 
 interface AuthSocket extends Socket {
@@ -289,18 +290,11 @@ async function handlePairApprove(
       return;
     }
 
-    const refresh = signRefreshToken(userId);
-    await fetchOne(
-      `INSERT INTO refresh_tokens (user_id, token_hash, expires_at)
-         VALUES ($1, $2, $3)`,
-      [userId, refresh.hash, refresh.expiresAt],
-    );
-    const access = signAccessToken(userId, profile.username, profile.last_sign_in_at);
+    const pairTicket = createPairTicket(userId);
 
     recipientSocket.emit('pair:result', {
       ok: true,
-      access_token: access,
-      refresh_token: refresh.plaintext,
+      pair_ticket: pairTicket,
       user: {
         id: userId,
         username: profile.username,

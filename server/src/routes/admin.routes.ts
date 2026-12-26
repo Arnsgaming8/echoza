@@ -9,6 +9,7 @@ import {
   adminDeleteAccount,
   ADMIN_TOKEN_TTL_SECONDS,
 } from '../admin.js';
+import { setSessionCookies } from '../http-auth.js';
 
 const router = Router();
 
@@ -123,11 +124,11 @@ router.post('/access', async (req: Request, res: Response) => {
     res.status(404).json({ error: 'Account not found' });
     return;
   }
-  res.json({
-    token: result.access_token,
+  setSessionCookies(req, res, {
+    access_token: result.access_token,
     refresh_token: result.refresh_token,
-    user: result.user,
   });
+  res.json({ user: result.user });
 });
 
 export default router;

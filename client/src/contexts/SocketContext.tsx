@@ -21,7 +21,7 @@ const PRESENCE_HEARTBEAT_MS = 15_000;
 
 
 export function SocketProvider({ children }: { children: ReactNode }) {
-  const { token, user, isAuthenticated } = useAuth();
+  const { user, isAuthenticated } = useAuth();
   const [socket, setSocket] = useState<Socket | null>(null);
   const [onlineUsers, setOnlineUsers] = useState<string[]>([]);
   const [selfOnline, setSelfOnline] = useState(false);
@@ -30,7 +30,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
   
   
   useEffect(() => {
-    if (!isAuthenticated || !token || !user?.id) {
+    if (!isAuthenticated || !user?.id) {
       setSocket(null);
       setConnected(false);
       setSelfOnline(false);
@@ -41,7 +41,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
 
     const newSocket = io(apiUrl('/'), {
-      auth: { token },
+      withCredentials: true,
       transports: ['websocket', 'polling'],
     });
 
@@ -143,7 +143,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       setSelfOnline(false);
       setOnlineUsers([]);
     };
-  }, [isAuthenticated, token, user?.id]);
+  }, [isAuthenticated, user?.id]);
 
   const value = useMemo<SocketContextType>(
     () => ({ socket, onlineUsers, selfOnline, connected }),

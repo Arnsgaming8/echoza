@@ -3,7 +3,6 @@ import rateLimit from 'express-rate-limit';
 import {
   registerUser,
   loginUser,
-  verifyAccessToken,
   rotateRefreshToken,
   revokeRefreshToken,
   comparePassword,
@@ -12,7 +11,16 @@ import {
   setPasswordResetCode,
   resetPasswordWithCode,
   verifyResetCode,
+  issueSessionForUser,
 } from '../auth.js';
+import {
+  REFRESH_COOKIE,
+  clearSessionCookies,
+  getCookie,
+  getRequestAuth,
+  setSessionCookies,
+} from '../http-auth.js';
+import { consumePairTicket } from '../pair-tickets.js';
 import { fetchOne } from '../db.js';
 import { sendPasswordResetCode } from '../email.js';
 import { isUserConnected } from '../socket.js';
@@ -112,11 +120,11 @@ router.post('/register', authLimiter, async (req: Request, res: Response) => {
       getDeviceIdFromRequest(req),
       getUserAgentFromRequest(req),
     );
-    res.status(201).json({
-      token: result.access_token,
+    setSessionCookies(req, res, {
+      access_token: result.access_token,
       refresh_token: result.refresh_token,
-      user: result.user,
     });
+    res.status(201).json({ user: result.user });
   } catch (err: any) {
     console.error('[Auth] register error:', err);
     
@@ -174,11 +182,11 @@ router.post('/login', authLimiter, async (req: Request, res: Response) => {
       getUserAgentFromRequest(req),
     );
     clearAccountFailures(username, ip);
-    res.json({
-      token: result.access_token,
+    setSessionCookies(req, res, {
+      access_token: result.access_token,
       refresh_token: result.refresh_token,
-      user: result.user,
     });
+    res.json({ user: result.user });
   } catch (err: any) {
     console.warn('[Auth] login failed:', err?.message || err);
     const lockState = recordAccountFailure(username, ip);
@@ -192,15 +200,9 @@ router.post('/login', authLimiter, async (req: Request, res: Response) => {
 
 
 router.get('/me', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader) {
-    res.status(401).json({ error: 'No token provided' });
-    return;
-  }
-  const token = authHeader.split(' ')[1];
-  const decoded = await verifyAccessToken(token);
+  const decoded = await getRequestAuth(req);
   if (!decoded) {
-    res.status(401).json({ error: 'Invalid token' });
+    res.status(401).json({ error: 'Not signed in' });
     return;
   }
 
@@ -222,15 +224,9 @@ router.get('/me', async (req: Request, res: Response) => {
 
 
 router.post('/delete-account', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'No token provided' });
-    return;
-  }
-  const token = authHeader.split(' ')[1];
-  const decoded = await verifyAccessToken(token);
+  const decoded = await getRequestAuth(req);
   if (!decoded) {
-    res.status(401).json({ error: 'Invalid token' });
+    res.status(401).json({ error: 'Not signed in' });
     return;
   }
 
@@ -263,14 +259,12 @@ router.post('/delete-account', async (req: Request, res: Response) => {
     
     
     await fetchOne(`DELETE FROM profiles WHERE id = $1`, [decoded.userId]);
-    
-    
-    
     try {
-      await revokeRefreshToken(token);
+      await fetchOne(`DELETE FROM refresh_tokens WHERE user_id = $1`, [decoded.userId]);
     } catch {
-      
+      // Profile deletion removes the account; token cleanup is best effort.
     }
+    clearSessionCookies(req, res);
     res.json({ success: true });
   } catch (err: any) {
     console.error('[Delete Account] error:', err);
@@ -282,16 +276,17 @@ router.post('/delete-account', async (req: Request, res: Response) => {
 
 
 router.post('/refresh', async (req: Request, res: Response) => {
-  const { refresh_token } = req.body || {};
+  const refresh_token = getCookie(req, REFRESH_COOKIE);
   if (!refresh_token) {
-    res.status(400).json({ error: 'Refresh token required' });
+    res.status(401).json({ error: 'Not signed in' });
     return;
   }
 
   try {
     const result = await rotateRefreshToken(refresh_token);
     if (!result.ok) {
-      res.status(401).json({ error: 'Invalid refresh token' });
+      clearSessionCookies(req, res);
+      res.status(401).json({ error: 'Invalid session' });
       return;
     }
     const profile = await fetchOne<{ id: string; username: string; avatar: string }>(
@@ -299,18 +294,61 @@ router.post('/refresh', async (req: Request, res: Response) => {
       [result.userId],
     );
     if (!profile) {
+      clearSessionCookies(req, res);
       res.status(401).json({ error: 'User no longer exists' });
       return;
     }
-    
-    res.json({
-      token: result.access,
+    setSessionCookies(req, res, {
+      access_token: result.access,
       refresh_token: result.refresh,
+    });
+    res.json({
       user: { ...profile, online: isUserConnected(profile.id) },
     });
   } catch (err: any) {
     console.error('[Auth] refresh error:', err?.message || err);
     res.status(500).json({ error: 'Refresh failed' });
+  }
+});
+
+router.post('/logout', async (req: Request, res: Response) => {
+  const refreshToken = getCookie(req, REFRESH_COOKIE);
+  if (refreshToken) {
+    try {
+      await revokeRefreshToken(refreshToken);
+    } catch {
+      // Clearing the cookies still ends the browser session.
+    }
+  }
+  clearSessionCookies(req, res);
+  res.json({ success: true });
+});
+
+router.post('/pair-exchange', authLimiter, async (req: Request, res: Response) => {
+  const { ticket } = req.body || {};
+  if (typeof ticket !== 'string' || ticket.length < 20 || ticket.length > 200) {
+    res.status(400).json({ error: 'Pairing ticket required' });
+    return;
+  }
+  const entry = consumePairTicket(ticket);
+  if (!entry) {
+    res.status(401).json({ error: 'Invalid or expired pairing code' });
+    return;
+  }
+  try {
+    const session = await issueSessionForUser(entry.userId);
+    if (!session) {
+      res.status(401).json({ error: 'Account not found' });
+      return;
+    }
+    setSessionCookies(req, res, {
+      access_token: session.access_token,
+      refresh_token: session.refresh_token,
+    });
+    res.json({ user: session.user });
+  } catch (err: any) {
+    console.error('[Auth] pair-exchange error:', err?.message || err);
+    res.status(500).json({ error: 'Pair sign-in failed' });
   }
 });
 
@@ -388,11 +426,11 @@ router.post('/forgot-password/change', authLimiter, async (req: Request, res: Re
       res.status(status).json({ error: result.reason });
       return;
     }
-    res.json({
-      token: result.access_token,
+    setSessionCookies(req, res, {
+      access_token: result.access_token,
       refresh_token: result.refresh_token,
-      user: result.user,
     });
+    res.json({ user: result.user });
   } catch (err: any) {
     console.error('[Auth] forgot-password/change error:', err);
     res.status(500).json({ error: 'Forgot-password change failed' });
@@ -474,11 +512,11 @@ router.post('/forgot-password/verify-code', authLimiter, async (req: Request, re
       res.status(400).json({ error: result.reason === 'invalid_or_expired_code' ? 'Invalid or expired code' : 'Could not reset password' });
       return;
     }
-    res.json({
-      token: result.access,
+    setSessionCookies(req, res, {
+      access_token: result.access,
       refresh_token: result.refresh,
-      user: result.user,
     });
+    res.json({ user: result.user });
   } catch (err: any) {
     console.error('[Auth] forgot-password/verify-code error:', err);
     res.status(500).json({ error: 'Password reset failed' });
