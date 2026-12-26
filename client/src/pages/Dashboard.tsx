@@ -9,7 +9,6 @@ import AudioCallUI from '../components/call/AudioCallUI/AudioCallUI';
 import VideoCallUI from '../components/call/VideoCallUI/VideoCallUI';
 import IncomingCall from '../components/call/IncomingCall/IncomingCall';
 import ConversationModal from '../components/chat/ConversationModal';
-import ProfileEditModal from '../components/chat/ProfileEditModal';
 import SettingsModal from '../components/chat/SettingsModal';
 import PwaGuide from '../components/onboarding/PwaGuide';
 import InstallBanner from '../components/onboarding/InstallBanner';
@@ -267,9 +266,7 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
 
 export default function Dashboard() {
   const { socket, onlineUsers, connected } = useSocket();
-  const { user, updateUser } = useAuth();
-  const updateUserRef = useRef(updateUser);
-  updateUserRef.current = updateUser;
+  const { user } = useAuth();
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const conversationsRef = useRef(conversations);
@@ -288,7 +285,6 @@ export default function Dashboard() {
     sdp: string;
   } | null>(null);
   const [showNewChat, setShowNewChat] = useState(false);
-  const [showProfileEdit, setShowProfileEdit] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showSidebar, setShowSidebar] = useState(false);
   const [showInactivityBanner, setShowInactivityBanner] = useState(() => {
@@ -822,12 +818,6 @@ export default function Dashboard() {
       }
     });
 
-    socket.on('profile:updateResult', (result: { success?: boolean; username?: string; avatar?: string }) => {
-      if (result.success && result.username) {
-        updateUserRef.current({ username: result.username, avatar: result.avatar || '' });
-      }
-    });
-
     return () => {
       socket.io.off('reconnect', onReconnect);
       socket.off('message:sent');
@@ -836,7 +826,6 @@ export default function Dashboard() {
       socket.off('typing:stop');
       socket.off('call:offer');
       socket.off('call:end');
-      socket.off('profile:updateResult');
     };
   }, [socket]);
 
@@ -1199,12 +1188,6 @@ export default function Dashboard() {
     socket?.emit('conversations:list');
   };
 
-  const handleProfileUpdate = (newUsername: string, newAvatar: string) => {
-    if (user) {
-      updateUser({ username: newUsername, avatar: newAvatar });
-    }
-  };
-
   const handleAudioCall = () => {
     if (!activeConv) return;
     
@@ -1294,7 +1277,6 @@ export default function Dashboard() {
         onDeleteChat={handleDeleteChat}
         onSearch={handleSearch}
         onAddChat={() => setShowNewChat(true)}
-        onEditProfile={() => setShowProfileEdit(true)}
         showSidebar={showSidebar}
         onToggleSidebar={() => setShowSidebar(false)}
       />
@@ -1420,16 +1402,6 @@ export default function Dashboard() {
           onClose={() => setShowNewChat(false)}
           onStartDirect={handleStartDirect}
           onGroupCreated={handleGroupCreated}
-        />
-      )}
-
-      {showProfileEdit && socket && user && (
-        <ProfileEditModal
-          currentUsername={user.username}
-          currentAvatar={user.avatar}
-          socket={socket}
-          onClose={() => setShowProfileEdit(false)}
-          onUpdate={handleProfileUpdate}
         />
       )}
 
