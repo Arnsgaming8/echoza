@@ -32,6 +32,15 @@ export async function bootstrapSchema(): Promise<void> {
     `ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS device_id TEXT`,
   );
   await fetchOne(
+    `CREATE TABLE IF NOT EXISTS upload_quota (
+       user_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+       quota_day DATE NOT NULL,
+       file_count INTEGER NOT NULL DEFAULT 0,
+       bytes BIGINT NOT NULL DEFAULT 0,
+       PRIMARY KEY (user_id, quota_day)
+     )`,
+  );
+  await fetchOne(
     `CREATE TABLE IF NOT EXISTS device_fingerprints (
        user_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
        device_id TEXT NOT NULL,

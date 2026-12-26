@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import {
+  isAdminConfigured,
   verifyAdminSecret,
   signAdminToken,
   verifyAdminToken,
@@ -16,9 +17,9 @@ const LOCK_WINDOW_MS = 10 * 60 * 1000;
 const unlockFailures = new Map<string, { count: number; lockedUntil: number }>();
 
 function clientIp(req: Request): string {
-  const fwd = req.headers['x-forwarded-for'];
-  const raw = Array.isArray(fwd) ? fwd[0] : fwd;
-  return (typeof raw === 'string' ? raw.split(',')[0].trim() : '') || req.socket.remoteAddress || 'unknown';
+  // Use the IP resolved through the trusted proxy chain. Do not read the
+  // first X-Forwarded-For value because a client can spoof that value.
+  return req.ip || req.socket.remoteAddress || 'unknown';
 }
 
 function checkLocked(ip: string): boolean {
@@ -42,6 +43,10 @@ router.post('/unlock', async (req: Request, res: Response) => {
   const { secret } = req.body || {};
   if (typeof secret !== 'string' || secret.length === 0 || secret.length > 100) {
     res.status(400).json({ error: 'Secret word required' });
+    return;
+  }
+  if (!isAdminConfigured()) {
+    res.status(503).json({ error: 'Admin access is disabled' });
     return;
   }
   const ip = clientIp(req);

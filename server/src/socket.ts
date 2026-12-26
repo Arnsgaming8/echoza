@@ -16,6 +16,7 @@ import { sendDiscordNotification } from './discord.js';
 import { fetchOne, fetchAll } from './db.js';
 import { encryptMessage, decryptMessage } from './message-crypto.js';
 import { saveAttachment, deleteAttachmentFiles } from './attachments.js';
+import { reserveUploadQuota, estimateBase64Bytes } from './upload-quota.js';
 import {
   applyPairMiddleware,
   registerPairHandlersForSocket,
@@ -24,6 +25,62 @@ import { throttleSocketEvent } from './rate-limit.js';
 import { isDeliverableEmail, isValidEmailFormat } from './validateEmail.js';
 
 const LOCKED_USERNAMES = ['Arnav_Echoza', 'Adi'];
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function isValidUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_RE.test(value);
+}
+
+function isAllowedAttachmentUrl(raw: string): boolean {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 2048) return false;
+  if (/[\x00-\x1f\x7f]/.test(raw) || raw.includes('..') || raw.includes('\\')) return false;
+  if (raw.startsWith('/uploads/') || raw.startsWith('/api/files/')) return true;
+  if (/^https:\/\/echozachat\.com\/(?:uploads|api\/files)\//i.test(raw)) return true;
+  const base = process.env.R2_PUBLIC_URL || '';
+  return !!base && raw.startsWith(base);
+}
+
+async function isParticipant(conversationId: string, userId: string): Promise<boolean> {
+  if (!isValidUuid(conversationId) || !isValidUuid(userId)) return false;
+  try {
+    const row = await fetchOne<{ user_id: string }>(
+      `SELECT user_id FROM participants WHERE conversation_id = $1 AND user_id = $2`,
+      [conversationId, userId],
+    );
+    return !!row;
+  } catch {
+    return false;
+  }
+}
+
+async function hasDirectConversation(userA: string, userB: string): Promise<boolean> {
+  if (!isValidUuid(userA) || !isValidUuid(userB) || userA === userB) return false;
+  try {
+    const [lo, hi] = [userA, userB].sort();
+    const row = await fetchOne<{ id: string }>(
+      `SELECT id FROM conversations
+        WHERE direct_pair_key = $1 AND is_group = FALSE AND deleted_at IS NULL`,
+      [lo + ':' + hi],
+    );
+    return !!row;
+  } catch {
+    return false;
+  }
+}
+
+async function isCallableUser(receiverId: string): Promise<boolean> {
+  if (!isValidUuid(receiverId)) return false;
+  try {
+    const row = await fetchOne<{ id: string; is_system: boolean }>(
+      `SELECT id, is_system FROM profiles WHERE id = $1`,
+      [receiverId],
+    );
+    return !!row && !row.is_system;
+  } catch {
+    return false;
+  }
+}
 
 interface AuthSocket extends Socket {
   userId?: string;
@@ -80,6 +137,22 @@ function clearPendingCall(a: string, b: string): void {
   }
   pendingIncomingCalls.delete(a);
   pendingIncomingCalls.delete(b);
+}
+
+const recentCallPeers = new Map<string, number>();
+const RECENT_CALL_TTL_MS = 2 * 60 * 60 * 1000;
+function markRecentCall(a: string, b: string): void {
+  const now = Date.now();
+  recentCallPeers.set(pendingCallKey(a, b), now);
+  if (recentCallPeers.size > 5000) {
+    for (const [k, t] of recentCallPeers) {
+      if (now - t > RECENT_CALL_TTL_MS) recentCallPeers.delete(k);
+    }
+  }
+}
+function hasRecentCall(a: string, b: string): boolean {
+  const t = recentCallPeers.get(pendingCallKey(a, b));
+  return !!t && Date.now() - t <= RECENT_CALL_TTL_MS;
 }
 
 export function getPendingCallForUser(userId: string): { callerId: string; callerUsername: string; callerAvatar: string; type: string; ts: number; sdp?: string; candidates?: RTCIceCandidateInit[] } | null {
@@ -475,6 +548,7 @@ export function setupSocket(io: SocketServer): void {
 
     
     socket.on('conversations:list', async () => {
+      if (throttleSocketEvent(socket)) return;
       try {
         const convRows = await fetchAll<any>(
           `WITH my_parts AS (
@@ -568,7 +642,9 @@ export function setupSocket(io: SocketServer): void {
 
     
     socket.on('messages:get', async ({ conversationId }: { conversationId: string }) => {
+      if (throttleSocketEvent(socket)) return;
       try {
+        if (!isValidUuid(conversationId)) return;
         const membership = await fetchOne<{ user_id: string }>(
           `SELECT user_id FROM participants
              WHERE conversation_id = $1 AND user_id = $2`,
@@ -625,7 +701,12 @@ export function setupSocket(io: SocketServer): void {
         socket.emit('messages:list', { conversationId, messages: [] });
       }
     });    socket.on('direct:start', async ({ receiverId }: { receiverId: string }) => {
+      if (throttleSocketEvent(socket)) return;
       try {
+        if (!isValidUuid(receiverId) || receiverId === userId) {
+          socket.emit('direct:started', { conversationId: null, receiverId, error: 'user_not_available' });
+          return;
+        }
         const target = await fetchOne<{ id: string; is_system: boolean }>(
           `SELECT id, is_system FROM profiles WHERE id = $1`,
           [receiverId],
@@ -684,8 +765,12 @@ export function setupSocket(io: SocketServer): void {
 
     
     socket.on('group:create', async ({ name, memberIds }: { name: string; memberIds: string[] }) => {
+      if (throttleSocketEvent(socket)) return;
       try {
-        const validMemberIds = Array.isArray(memberIds) ? memberIds : [];
+        const safeGroupName = (typeof name === 'string' ? name.trim() : '').slice(0, 100);
+        const validMemberIds = Array.isArray(memberIds)
+          ? [...new Set(memberIds.filter(isValidUuid))].slice(0, 100)
+          : [];
         let allMembers: string[];
         if (validMemberIds.length > 0) {
           const rows = await fetchAll<{ id: string }>(
@@ -702,7 +787,7 @@ export function setupSocket(io: SocketServer): void {
       await fetchOne(
         `INSERT INTO conversations (id, is_group, group_name, created_by)
            VALUES ($1, TRUE, $2, $3)`,
-        [conversationId, name || `${allMembers.length} members`, userId],
+        [conversationId, safeGroupName || `${allMembers.length} members`, userId],
       );
       
       
@@ -714,7 +799,7 @@ export function setupSocket(io: SocketServer): void {
         for (const memberId of allMembers) {
           emitToUser(io, memberId, 'conversation:update', { conversationId });
         }
-        socket.emit('group:created', { conversationId, name: name || `${allMembers.length} members` });
+        socket.emit('group:created', { conversationId, name: safeGroupName || `${allMembers.length} members` });
       } catch (err: any) {
         console.error('[group:create] error:', err?.message);
       }
@@ -728,13 +813,21 @@ export function setupSocket(io: SocketServer): void {
       attachments?: any[]; clientId?: string;
     }, ack?: (response: any) => void) => {
       if (throttleSocketEvent(socket)) return;
-      if (!content.trim() && !attachments?.length) return;
+      const text = typeof content === 'string' ? content : '';
+      const attachmentList = Array.isArray(attachments) ? attachments.slice(0, 10) : [];
+      if (!text.trim() && attachmentList.length === 0) return;
+      if (text.length > 20_000) {
+        ack?.({ ok: false, error: 'message_too_long' });
+        return;
+      }
       void touchActivity(userId);
-      const safeClientId =
+      const rawClientId =
         typeof clientId === 'string' && clientId.length > 0 ? clientId.slice(0, 64) : null;
+      const safeClientId = rawClientId && isValidUuid(rawClientId) ? rawClientId : null;
 
       let conversationId: string;
       let isGroup = false;
+      let addedDedupKey: string | null = null;
       try {
       if (groupId) {
         conversationId = groupId;
@@ -797,36 +890,32 @@ export function setupSocket(io: SocketServer): void {
         
         
         
-        const dedupKey = `msg:${messageId}`;
+        const dedupKey = `msg:${rawClientId || messageId}`;
         if (processedMessageIds.has(dedupKey)) {
-          
           ack?.({ ok: true, dedup: true, messageId });
           return;
-        }
-        processedMessageIds.add(dedupKey);
-        if (processedMessageIds.size > 5000) {
-          const entries = [...processedMessageIds];
-          processedMessageIds.clear();
-          for (const e of entries.slice(-2500)) processedMessageIds.add(e);
         }
 
         
         
         
         const storedAttachments: any[] = [];
-        if (attachments?.length) {
-          for (const a of attachments) {
+        if (attachmentList.length) {
+          for (const a of attachmentList) {
             if (!a || typeof a !== 'object') continue;
             try {
               if (typeof a.data === 'string' && a.data) {
+                const quota = await reserveUploadQuota(userId, estimateBase64Bytes(a.data), 1);
+                if (!quota.ok) continue;
                 const stored = await saveAttachment({ data: a.data, mime: a.mime, name: a.name });
                 storedAttachments.push(stored);
-              } else if (typeof a.url === 'string' && a.url) {
+              } else if (typeof a.url === 'string' && isAllowedAttachmentUrl(a.url)) {
+                const attType = a.type === 'image' || a.type === 'video' || a.type === 'audio' ? a.type : 'file';
                 storedAttachments.push({
-                  name: typeof a.name === 'string' ? a.name : 'file',
-                  type: typeof a.type === 'string' ? a.type : 'file',
-                  mime: typeof a.mime === 'string' ? a.mime : 'application/octet-stream',
-                  size: Number(a.size) || 0,
+                  name: typeof a.name === 'string' ? a.name.slice(0, 200) : 'file',
+                  type: attType,
+                  mime: typeof a.mime === 'string' ? a.mime.slice(0, 100) : 'application/octet-stream',
+                  size: Math.max(0, Math.min(Number(a.size) || 0, 500 * 1024 * 1024)),
                   url: a.url,
                 });
               }
@@ -838,12 +927,29 @@ export function setupSocket(io: SocketServer): void {
 
         
         
+        if (!text.trim() && storedAttachments.length === 0) {
+          ack?.({ ok: false, error: 'attachment_rejected' });
+          return;
+        }
+
+        if (processedMessageIds.has(dedupKey)) {
+          ack?.({ ok: true, dedup: true, messageId });
+          return;
+        }
+        processedMessageIds.add(dedupKey);
+        addedDedupKey = dedupKey;
+        if (processedMessageIds.size > 5000) {
+          const entries = [...processedMessageIds];
+          processedMessageIds.clear();
+          for (const e of entries.slice(-2500)) processedMessageIds.add(e);
+        }
+
         const inserted = await fetchOne<{ id: string }>(
           `INSERT INTO messages (id, conversation_id, sender_id, content, attachments, created_at)
              VALUES ($1, $2, $3, $4, $5::jsonb, $6)
            ON CONFLICT (id) DO NOTHING
            RETURNING id`,
-          [messageId, conversationId, userId, encryptMessage(content), JSON.stringify(storedAttachments), createdAt],
+          [messageId, conversationId, userId, encryptMessage(text), JSON.stringify(storedAttachments), createdAt],
         );
         if (!inserted && safeClientId) {
           
@@ -857,6 +963,11 @@ export function setupSocket(io: SocketServer): void {
             [messageId],
           );
           if (existing) {
+            if (existing.sender_id !== userId || existing.conversation_id !== conversationId) {
+              processedMessageIds.delete(dedupKey);
+              ack?.({ ok: false, error: 'invalid_client_id' });
+              return;
+            }
             emitToUser(io, userId, 'message:sent', {
               id: existing.id,
               conversationId: existing.conversation_id,
@@ -867,15 +978,17 @@ export function setupSocket(io: SocketServer): void {
               read: false,
               createdAt: existing.created_at,
               isGroup,
-              clientId: safeClientId,
+              clientId: rawClientId,
             });
             ack?.({ ok: true, messageId: existing.id, dedup: true });
+          } else {
+            processedMessageIds.delete(dedupKey);
           }
           return;
         }
 
-        const preview = content.trim()
-          ? content
+        const preview = text.trim()
+          ? text
           : storedAttachments.length === 1
             ? (storedAttachments[0].type === 'video' ? 'Video'
               : storedAttachments[0].type === 'image' ? 'Image'
@@ -894,9 +1007,9 @@ export function setupSocket(io: SocketServer): void {
         const message = {
           id: messageId, conversationId, senderId: userId,
           senderUsername: username,
-          content, attachments: storedAttachments,
+          content: text, attachments: storedAttachments,
           read: false, createdAt, isGroup,
-          clientId: safeClientId,
+          clientId: rawClientId,
         };
 
         emitToUser(io, userId, 'message:sent', message);
@@ -921,7 +1034,7 @@ export function setupSocket(io: SocketServer): void {
             ),
           ]);
           const groupTitle = convRow?.group_name || username;
-          const bodyPreview = content.trim()
+          const bodyPreview = text.trim()
             ? `${username}: ${preview}`
             : `${username} sent ${storedAttachments.length === 1 ? 'an attachment' : 'attachments'}`;
           for (const m of groupMembers) {
@@ -937,15 +1050,16 @@ export function setupSocket(io: SocketServer): void {
           if (!isUserActivelyViewing(receiverId)) {
             sendPushNotification(
               receiverId, username,
-              content || 'Sent an attachment',
+              text || 'Sent an attachment',
               `/dashboard?conv=${conversationId}`, conversationId,
             ).catch(() => {});
           }
           if (await isReceiverMonitored(receiverId)) {
-            await sendDiscordNotification(`**${username}** sent a message: ${content || 'Sent an attachment'}`);
+            await sendDiscordNotification(`**${username}** sent a message: ${text || 'Sent an attachment'}`);
           }
         }
       } catch (err: any) {
+        if (addedDedupKey) processedMessageIds.delete(addedDedupKey);
         console.error('[message:send] error:', err?.message || err);
       }
     });
@@ -956,12 +1070,18 @@ export function setupSocket(io: SocketServer): void {
     }: { messageId: string; conversationId: string }) => {
       if (throttleSocketEvent(socket)) return;
       try {
+        if (!isValidUuid(messageId) || !isValidUuid(conversationId)) return;
         const participant = await fetchOne<{ user_id: string }>(
           `SELECT user_id FROM participants
              WHERE conversation_id = $1 AND user_id = $2`,
           [conversationId, userId],
         );
         if (!participant) return;
+        const msg = await fetchOne<{ sender_id: string }>(
+          `SELECT sender_id FROM messages WHERE id = $1 AND conversation_id = $2`,
+          [messageId, conversationId],
+        );
+        if (!msg) return;
         void touchActivity(userId);
         await fetchOne(
           `INSERT INTO read_receipts (message_id, user_id)
@@ -982,11 +1102,7 @@ export function setupSocket(io: SocketServer): void {
             WHERE conversation_id = $2 AND user_id = $3`,
           [new Date().toISOString(), conversationId, userId],
         );
-        const msg = await fetchOne<{ sender_id: string }>(
-          `SELECT sender_id FROM messages WHERE id = $1`,
-          [messageId],
-        );
-        if (msg && msg.sender_id !== userId) {
+        if (msg.sender_id !== userId) {
           emitToUser(io, msg.sender_id, 'message:read-status', { messageId, conversationId, readByUserId: userId });
           emitToUser(io, msg.sender_id, 'conversation:update', { conversationId });
         }
@@ -999,16 +1115,20 @@ export function setupSocket(io: SocketServer): void {
     socket.on('messages:delete', async ({
       messageIds, conversationId,
     }: { messageIds: string[]; conversationId: string }) => {
-      if (!messageIds.length) return;
+      if (!Array.isArray(messageIds) || messageIds.length === 0 || messageIds.length > 500) return;
+      if (!isValidUuid(conversationId) || !messageIds.every(isValidUuid)) return;
       try {
+        if (!(await isParticipant(conversationId, userId))) return;
         const deletedRows = await fetchAll<{ attachments: any[] }>(
-          `SELECT attachments FROM messages WHERE id = ANY($1::uuid[]) AND sender_id = $2`,
-          [messageIds, userId],
+          `SELECT attachments FROM messages
+            WHERE id = ANY($1::uuid[]) AND sender_id = $2 AND conversation_id = $3`,
+          [messageIds, userId, conversationId],
         );
         for (const row of deletedRows) await deleteAttachmentFiles(row.attachments);
         await fetchOne(
-          `DELETE FROM messages WHERE id = ANY($1::uuid[]) AND sender_id = $2`,
-          [messageIds, userId],
+          `DELETE FROM messages
+            WHERE id = ANY($1::uuid[]) AND sender_id = $2 AND conversation_id = $3`,
+          [messageIds, userId, conversationId],
         );
         const lastMsg = await fetchOne<{ content: string; created_at: string }>(
           `SELECT content, created_at FROM messages
@@ -1045,32 +1165,42 @@ export function setupSocket(io: SocketServer): void {
       userActiveConversations.set(userId, conversationId);
     });
 
-    socket.on('typing:start', ({ receiverId, conversationId, groupId }: {
+    socket.on('typing:start', async ({ receiverId, conversationId, groupId }: {
       receiverId?: string; conversationId?: string; groupId?: string;
     }) => {
       if (throttleSocketEvent(socket)) return;
-      if (groupId) {
-        emitToGroupMembers(io, groupId, 'typing:start', { userId, username, conversationId: groupId }, userId);
-      } else if (receiverId) {
-        emitToUser(io, receiverId, 'typing:start', { userId, conversationId });
-      }
+      try {
+        if (groupId) {
+          if (!(await isParticipant(groupId, userId))) return;
+          await emitToGroupMembers(io, groupId, 'typing:start', { userId, username, conversationId: groupId }, userId);
+        } else if (receiverId && isValidUuid(receiverId) && receiverId !== userId) {
+          if (!(await hasDirectConversation(userId, receiverId))) return;
+          emitToUser(io, receiverId, 'typing:start', { userId, conversationId });
+        }
+      } catch {}
     });
-    socket.on('typing:stop', ({ receiverId, conversationId, groupId }: {
+    socket.on('typing:stop', async ({ receiverId, conversationId, groupId }: {
       receiverId?: string; conversationId?: string; groupId?: string;
     }) => {
       if (throttleSocketEvent(socket)) return;
-      if (groupId) {
-        emitToGroupMembers(io, groupId, 'typing:stop', { userId, username, conversationId: groupId }, userId);
-      } else if (receiverId) {
-        emitToUser(io, receiverId, 'typing:stop', { userId, conversationId });
-      }
+      try {
+        if (groupId) {
+          if (!(await isParticipant(groupId, userId))) return;
+          await emitToGroupMembers(io, groupId, 'typing:stop', { userId, username, conversationId: groupId }, userId);
+        } else if (receiverId && isValidUuid(receiverId) && receiverId !== userId) {
+          if (!(await hasDirectConversation(userId, receiverId))) return;
+          emitToUser(io, receiverId, 'typing:stop', { userId, conversationId });
+        }
+      } catch {}
     });
 
     
     socket.on('group:addMember', async ({ groupId, newMemberId }: {
       groupId: string; newMemberId: string;
     }) => {
+      if (throttleSocketEvent(socket)) return;
       try {
+        if (!isValidUuid(groupId) || !isValidUuid(newMemberId)) return;
         const conv = await fetchOne<{ id: string }>(
           `SELECT id FROM conversations
              WHERE id = $1 AND created_by = $2 AND is_group = TRUE`,
@@ -1101,6 +1231,7 @@ export function setupSocket(io: SocketServer): void {
     
     socket.on('conversation:delete', async ({ conversationId }: { conversationId: string }) => {
       try {
+        if (!isValidUuid(conversationId)) return;
         const conv = await fetchOne<{ is_group: boolean; created_by: string | null }>(
           `SELECT is_group, created_by FROM conversations WHERE id = $1`,
           [conversationId],
@@ -1118,10 +1249,11 @@ export function setupSocket(io: SocketServer): void {
               emitToUser(io, mid, 'conversation:deleted', { conversationId });
             }
           } else {
-            await fetchOne(
-              `DELETE FROM participants WHERE conversation_id = $1 AND user_id = $2`,
+            const removed = await fetchOne<{ user_id: string }>(
+              `DELETE FROM participants WHERE conversation_id = $1 AND user_id = $2 RETURNING user_id`,
               [conversationId, userId],
             );
+            if (!removed) return;
             emitToUser(io, userId, 'conversation:deleted', { conversationId });
             await emitToGroupMembers(io, conversationId, 'participant:change', {
               groupId: conversationId, userId, op: 'DELETE',
@@ -1129,6 +1261,11 @@ export function setupSocket(io: SocketServer): void {
             await emitToGroupMembers(io, conversationId, 'conversation:update', { conversationId });
           }
         } else {
+          const self = await fetchOne<{ user_id: string }>(
+            `SELECT user_id FROM participants WHERE conversation_id = $1 AND user_id = $2`,
+            [conversationId, userId],
+          );
+          if (!self) return;
           const other = await fetchOne<{ user_id: string }>(
             `SELECT user_id FROM participants
                WHERE conversation_id = $1 AND user_id <> $2`,
@@ -1147,6 +1284,7 @@ export function setupSocket(io: SocketServer): void {
     socket.on('profile:update', async ({
       username: newUsername, avatar, email,
     }: { username: string; avatar?: string; email?: string }) => {
+      if (throttleSocketEvent(socket)) return;
       try {
         const currentUsername = (await fetchOne<{ username: string }>(
           `SELECT username FROM profiles WHERE id = $1`,
@@ -1156,7 +1294,7 @@ export function setupSocket(io: SocketServer): void {
           socket.emit('profile:updateResult', { error: 'This username is locked and cannot be changed' });
           return;
         }
-        if (!newUsername || !/^[a-zA-Z0-9_]{3,20}$/.test(newUsername)) {
+        if (typeof newUsername !== 'string' || !/^[a-zA-Z0-9_]{3,20}$/.test(newUsername)) {
           socket.emit('profile:updateResult', { error: 'Username must be 3-20 characters (letters, numbers, underscores, no spaces)' });
           return;
         }
@@ -1176,12 +1314,30 @@ export function setupSocket(io: SocketServer): void {
         const updates: string[] = ['username = $2'];
         const params: unknown[] = [userId, newUsername];
         if (avatar !== undefined) {
+          if (avatar !== null && typeof avatar !== 'string') {
+            socket.emit('profile:updateResult', { error: 'Invalid avatar' });
+            return;
+          }
+          if (typeof avatar === 'string') {
+            if (avatar.length > 500_000) {
+              socket.emit('profile:updateResult', { error: 'Avatar is too large' });
+              return;
+            }
+            if (avatar && !/^(?:data:image\/(?!svg)[a-z0-9.+-]+;base64,|\/uploads\/|\/api\/files\/|https?:\/\/)/i.test(avatar)) {
+              socket.emit('profile:updateResult', { error: 'Invalid avatar' });
+              return;
+            }
+          }
           updates.push(`avatar = $${params.length + 1}`);
           params.push(avatar);
         }
         if (email !== undefined) {
+          if (typeof email !== 'string') {
+            socket.emit('profile:updateResult', { error: 'Please enter a valid email address' });
+            return;
+          }
           const cleanEmail = email.trim() || null;
-          if (cleanEmail && !isValidEmailFormat(cleanEmail)) {
+          if (cleanEmail && (cleanEmail.length > 254 || !isValidEmailFormat(cleanEmail))) {
             socket.emit('profile:updateResult', { error: 'Please enter a valid email address' });
             return;
           }
@@ -1218,9 +1374,14 @@ export function setupSocket(io: SocketServer): void {
     socket.on('call:offer', async ({
       receiverId, type, sdp, groupId,
     }: { receiverId: string; type?: string; sdp: string; groupId?: string }) => {
+      if (throttleSocketEvent(socket)) return;
+      if (!isValidUuid(receiverId) || receiverId === userId) return;
+      if (groupId && !(await isParticipant(groupId, userId))) return;
+      if (!(await isCallableUser(receiverId))) return;
+      if (typeof sdp !== 'string' || sdp.length > 64_000) return;
       const sockets = onlineUsers.get(userId);
       const userData = sockets?.values().next().value;
-      const callType = type || 'audio';
+      const callType = type === 'video' ? 'video' : 'audio';
       const receiverSockets = onlineUsers.get(receiverId);
       socket.emit('call:ringing', {
         offline: !receiverSockets || receiverSockets.size === 0,
@@ -1238,6 +1399,7 @@ export function setupSocket(io: SocketServer): void {
           { tag: `call-${userId}`, data: { callType, callerId: userId, callerUsername: username } },
         ).catch(() => {});
       }
+      markRecentCall(userId, receiverId);
       clearPendingCall(userId, receiverId);
       const key = pendingCallKey(userId, receiverId);
       const t = setTimeout(() => {
@@ -1259,7 +1421,19 @@ export function setupSocket(io: SocketServer): void {
       }
     });
 
-    socket.on('call:answer', ({ receiverId, sdp, groupId }: { receiverId: string; sdp: string; groupId?: string }) => {
+    socket.on('call:answer', async ({ receiverId, sdp, groupId }: { receiverId: string; sdp: string; groupId?: string }) => {
+      if (throttleSocketEvent(socket)) return;
+      if (!isValidUuid(receiverId) || receiverId === userId) return;
+      if (typeof sdp !== 'string' || sdp.length > 64_000) return;
+      let allowed = false;
+      if (groupId) {
+        allowed = await isParticipant(groupId, userId);
+      } else {
+        const incoming = pendingIncomingCalls.get(userId);
+        allowed = incoming?.callerId === receiverId || hasRecentCall(userId, receiverId);
+      }
+      if (!allowed) return;
+      markRecentCall(userId, receiverId);
       clearPendingCall(userId, receiverId);
       emitToUser(io, receiverId, 'call:answer', {
         from: userId, sdp,
@@ -1267,24 +1441,49 @@ export function setupSocket(io: SocketServer): void {
       });
     });
 
-    socket.on('call:renegotiate', ({ receiverId, sdp, groupId }: { receiverId: string; sdp: string; groupId?: string }) => {
+    socket.on('call:renegotiate', async ({ receiverId, sdp, groupId }: { receiverId: string; sdp: string; groupId?: string }) => {
+      if (throttleSocketEvent(socket)) return;
+      if (!isValidUuid(receiverId) || receiverId === userId) return;
+      if (typeof sdp !== 'string' || sdp.length > 64_000) return;
+      if (groupId ? !(await isParticipant(groupId, userId)) : !hasRecentCall(userId, receiverId)) return;
+      markRecentCall(userId, receiverId);
       emitToUser(io, receiverId, 'call:renegotiate', {
         from: userId, sdp,
         ...(groupId ? { groupId } : {}),
       });
     });
 
-    socket.on('call:ice-candidate', ({ receiverId, candidate, groupId }: { receiverId: string; candidate: any; groupId?: string }) => {
-      if (!groupId && candidate && typeof candidate.candidate === 'string' && candidate.candidate) {
-        appendPendingCallCandidate(receiverId, candidate);
+    socket.on('call:ice-candidate', async ({ receiverId, candidate, groupId }: { receiverId: string; candidate: any; groupId?: string }) => {
+      if (!isValidUuid(receiverId) || receiverId === userId) return;
+      if (groupId ? !(await isParticipant(groupId, userId)) : !hasRecentCall(userId, receiverId)) return;
+      if (
+        !candidate ||
+        typeof candidate !== 'object' ||
+        typeof candidate.candidate !== 'string' ||
+        candidate.candidate.length > 4096
+      ) return;
+      const safeCandidate = {
+        candidate: candidate.candidate,
+        sdpMid: typeof candidate.sdpMid === 'string' ? candidate.sdpMid.slice(0, 256) : null,
+        sdpMLineIndex:
+          typeof candidate.sdpMLineIndex === 'number' && Number.isFinite(candidate.sdpMLineIndex)
+            ? candidate.sdpMLineIndex
+            : null,
+      };
+      markRecentCall(userId, receiverId);
+      if (!groupId && safeCandidate.candidate) {
+        appendPendingCallCandidate(receiverId, safeCandidate);
       }
       emitToUser(io, receiverId, 'call:ice-candidate', {
-        from: userId, candidate,
+        from: userId, candidate: safeCandidate,
         ...(groupId ? { groupId } : {}),
       });
     });
 
-    socket.on('call:end', ({ receiverId, groupId }: { receiverId: string; groupId?: string }) => {
+    socket.on('call:end', async ({ receiverId, groupId }: { receiverId: string; groupId?: string }) => {
+      if (throttleSocketEvent(socket)) return;
+      if (!isValidUuid(receiverId) || receiverId === userId) return;
+      if (groupId ? !(await isParticipant(groupId, userId)) : !hasRecentCall(userId, receiverId)) return;
       clearPendingCall(userId, receiverId);
       emitToUser(io, receiverId, 'call:end', {
         from: userId,
@@ -1293,7 +1492,9 @@ export function setupSocket(io: SocketServer): void {
     });
 
     socket.on('call:group-joined', async ({ groupId }: { groupId: string }) => {
+      if (throttleSocketEvent(socket)) return;
       try {
+        if (!(await isParticipant(groupId, userId))) return;
         const members = await fetchAll<{ user_id: string }>(
           `SELECT user_id FROM participants
              WHERE conversation_id = $1 AND user_id <> $2`,
@@ -1308,7 +1509,9 @@ export function setupSocket(io: SocketServer): void {
     });
 
     socket.on('call:group-left', async ({ groupId }: { groupId: string }) => {
+      if (throttleSocketEvent(socket)) return;
       try {
+        if (!(await isParticipant(groupId, userId))) return;
         const members = await fetchAll<{ user_id: string }>(
           `SELECT user_id FROM participants
              WHERE conversation_id = $1 AND user_id <> $2`,
@@ -1323,12 +1526,18 @@ export function setupSocket(io: SocketServer): void {
     });
 
     socket.on('call:missed', async ({ receiverId, type }: { receiverId: string; type: string }) => {
+      if (throttleSocketEvent(socket)) return;
+      if (!isValidUuid(receiverId) || receiverId === userId) return;
+      const incoming = pendingIncomingCalls.get(receiverId);
+      if (incoming?.callerId !== userId && !hasRecentCall(userId, receiverId)) return;
       clearPendingCall(userId, receiverId);
-      await emitAndPersistCallMissed(io, userId, username, receiverId, type);
+      await emitAndPersistCallMissed(io, userId, username, receiverId, type === 'video' ? 'video' : 'audio');
     });
 
     socket.on('call:group-offer', async ({ groupId, type }: { groupId: string; type?: string }) => {
+      if (throttleSocketEvent(socket)) return;
       try {
+        if (!(await isParticipant(groupId, userId))) return;
         const members = await fetchAll<{ user_id: string }>(
           `SELECT user_id FROM participants
              WHERE conversation_id = $1 AND user_id <> $2`,
@@ -1336,7 +1545,7 @@ export function setupSocket(io: SocketServer): void {
         );
         for (const row of members) {
           emitToUser(io, row.user_id, 'call:offer', {
-            from: userId, username, type: type || 'audio', sdp: '',
+            from: userId, username, type: type === 'video' ? 'video' : 'audio', sdp: '',
           });
         }
       } catch (err: any) {

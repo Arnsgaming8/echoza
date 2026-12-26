@@ -95,6 +95,9 @@ export function logEnvSanity(): void {
   if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) {
     console.warn('[env] VAPID keys missing — push notifications will be silently dropped.');
   }
+  if (!env.ADMIN_SECRET) {
+    console.warn('[env] ADMIN_SECRET missing — admin access is disabled.');
+  }
   if (!env.MESSAGE_ENC_KEY) {
     console.warn('[env] MESSAGE_ENC_KEY missing — message text will be stored UNENCRYPTED. Generate one with: openssl rand -base64 32');
   } else {

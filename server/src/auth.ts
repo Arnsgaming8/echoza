@@ -17,7 +17,7 @@
 
 
 import bcrypt from 'bcryptjs';
-import { randomBytes, createHash } from 'crypto';
+import { randomBytes, createHash, randomInt, timingSafeEqual } from 'crypto';
 import jwt from 'jsonwebtoken';
 import { v4 as uuidv4 } from 'uuid';
 import { env } from './env.js';
@@ -271,17 +271,6 @@ export async function registerUser(
   const newId = uuidv4();
   const passwordHash = hashPassword(password);
 
-  const allHashes = await fetchAll<{ password_hash: string | null }>(
-    `SELECT password_hash FROM profiles WHERE password_hash IS NOT NULL`,
-  );
-  for (const row of allHashes) {
-    if (row.password_hash && comparePassword(password, row.password_hash)) {
-      const err = new Error('Password already in use by another account');
-      (err as any).code = 'PASSWORD_TAKEN';
-      throw err;
-    }
-  }
-
   const inserted = await fetchOne<{ id: string; username: string; avatar: string }>(
     `INSERT INTO profiles (id, username, password_hash, email, last_sign_in_at, created_at)
        VALUES ($1, $2, $3, $4, $5, $5)
@@ -341,7 +330,7 @@ export async function loginUser(
     [username],
   );
   if (!profile) {
-    throw new Error('Account does not exist');
+    throw new Error('Invalid username or password');
   }
 
   
@@ -350,13 +339,11 @@ export async function loginUser(
   
   
   if (!profile.password_hash) {
-    throw new Error(
-      'Account requires a password reset. Please use the forgot-password flow or contact support.',
-    );
+    throw new Error('Invalid username or password');
   }
 
   if (!comparePassword(password, profile.password_hash)) {
-    throw new Error('Invalid credentials');
+    throw new Error('Invalid username or password');
   }
 
   const nowIso = new Date().toISOString();
@@ -548,11 +535,18 @@ export async function completeForgotPassword(
 
 
 const RESET_CODE_TTL_MS = 10 * 60 * 1000;
+const RESET_CODE_MAX_ATTEMPTS = 5;
+const RESET_CODE_LOCK_MS = 15 * 60 * 1000;
+const resetCodeFailures = new Map<string, { count: number; lockedUntil: number }>();
 
 export async function setPasswordResetCode(userId: string): Promise<{ plainCode: string; codeHash: string; expiresAt: Date }> {
-  const plainCode = Math.floor(100_000 + Math.random() * 900_000).toString();
+  const plainCode = randomInt(0, 1_000_000).toString().padStart(6, '0');
   const codeHash = createHash('sha256').update(plainCode).digest('hex');
   const expiresAt = new Date(Date.now() + RESET_CODE_TTL_MS);
+  const current = resetCodeFailures.get(userId);
+  if (!current || current.lockedUntil <= Date.now()) {
+    resetCodeFailures.delete(userId);
+  }
   await fetchOne(
     `UPDATE profiles SET reset_code_hash = $1, reset_code_expires_at = $2 WHERE id = $3`,
     [codeHash, expiresAt, userId],
@@ -561,14 +555,38 @@ export async function setPasswordResetCode(userId: string): Promise<{ plainCode:
 }
 
 export async function verifyResetCode(userId: string, code: string): Promise<boolean> {
-  const codeHash = createHash('sha256').update(code).digest('hex');
+  const now = Date.now();
+  const failure = resetCodeFailures.get(userId);
+  if (failure && failure.lockedUntil > now) return false;
+
+  const cleanCode = String(code || '').trim();
+  const codeHash = createHash('sha256').update(cleanCode).digest('hex');
   const row = await fetchOne<{ reset_code_hash: string; reset_code_expires_at: string }>(
     `SELECT reset_code_hash, reset_code_expires_at FROM profiles WHERE id = $1`,
     [userId],
   );
-  if (!row?.reset_code_hash) return false;
-  if (new Date(row.reset_code_expires_at).getTime() < Date.now()) return false;
-  return row.reset_code_hash === codeHash;
+  const storedHash = row?.reset_code_hash || '';
+  const expiresMs = row?.reset_code_expires_at ? new Date(row.reset_code_expires_at).getTime() : 0;
+  if (!storedHash || !Number.isFinite(expiresMs) || expiresMs < now) return false;
+
+  const expected = Buffer.from(storedHash, 'hex');
+  const actual = Buffer.from(codeHash, 'hex');
+  const ok = expected.length === actual.length && timingSafeEqual(expected, actual);
+  if (ok) {
+    resetCodeFailures.delete(userId);
+    return true;
+  }
+
+  const priorCount = failure && failure.lockedUntil === 0 ? failure.count : 0;
+  const nextCount = priorCount + 1;
+  if (nextCount >= RESET_CODE_MAX_ATTEMPTS) {
+    resetCodeFailures.set(userId, { count: nextCount, lockedUntil: now + RESET_CODE_LOCK_MS });
+    // Invalidate the code after too many wrong guesses.
+    await clearResetCode(userId);
+  } else {
+    resetCodeFailures.set(userId, { count: nextCount, lockedUntil: 0 });
+  }
+  return false;
 }
 
 export async function clearResetCode(userId: string): Promise<void> {

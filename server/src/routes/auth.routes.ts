@@ -127,7 +127,7 @@ router.post('/register', authLimiter, async (req: Request, res: Response) => {
     } else if (err?.code === 'PASSWORD_TAKEN') {
       res.status(409).json({ error: 'Password already in use. Please choose a different password.' });
     } else {
-      res.status(500).json({ error: msg });
+      res.status(500).json({ error: 'Registration failed' });
     }
   }
 });
@@ -148,21 +148,21 @@ router.post('/login', authLimiter, async (req: Request, res: Response) => {
 
   if (env.RECAPTCHA_V3_SECRET_KEY) {
     if (!recaptcha_v3_token || typeof recaptcha_v3_token !== 'string') {
-      console.warn('[reCAPTCHA v3] token missing from client (likely blocked script / slow PWA load); failing open');
-    } else {
-      try {
-        const verifyUrl = `https://www.google.com/recaptcha/api/siteverify?secret=${encodeURIComponent(env.RECAPTCHA_V3_SECRET_KEY)}&response=${encodeURIComponent(recaptcha_v3_token)}`;
-        const vRes = await fetch(verifyUrl, { method: 'POST' });
-        const vData = await vRes.json() as { success: boolean; score?: number; action?: string; 'error-codes'?: string[] };
-        if (!vData.success || (vData.score != null && vData.score < 0.5)) {
-          console.warn('[reCAPTCHA v3] verify failed:', { success: vData.success, score: vData.score, errors: vData['error-codes'] });
-          res.status(400).json({ error: 'CAPTCHA verification failed. Please try again.' });
-          return;
-        }
-      } catch {
+      res.status(400).json({ error: 'CAPTCHA verification required. Please refresh and try again.' });
+      return;
+    }
+    try {
+      const verifyUrl = `https://www.google.com/recaptcha/api/siteverify?secret=${encodeURIComponent(env.RECAPTCHA_V3_SECRET_KEY)}&response=${encodeURIComponent(recaptcha_v3_token)}`;
+      const vRes = await fetch(verifyUrl, { method: 'POST' });
+      const vData = await vRes.json() as { success: boolean; score?: number; action?: string; 'error-codes'?: string[] };
+      if (!vData.success || (vData.score != null && vData.score < 0.5)) {
+        console.warn('[reCAPTCHA v3] verify failed:', { success: vData.success, score: vData.score, errors: vData['error-codes'] });
         res.status(400).json({ error: 'CAPTCHA verification failed. Please try again.' });
         return;
       }
+    } catch {
+      res.status(400).json({ error: 'CAPTCHA verification failed. Please try again.' });
+      return;
     }
   }
 
@@ -180,15 +180,13 @@ router.post('/login', authLimiter, async (req: Request, res: Response) => {
       user: result.user,
     });
   } catch (err: any) {
-    
-    
-    const msg = (err?.message || 'Invalid credentials').toString();
+    console.warn('[Auth] login failed:', err?.message || err);
     const lockState = recordAccountFailure(username, ip);
     if (lockState.locked) {
       res.status(429).json({ error: 'Too many failed attempts. Locked for 15 minutes.' });
       return;
     }
-    res.status(401).json({ error: msg });
+    res.status(401).json({ error: 'Invalid username or password' });
   }
 });
 
@@ -311,8 +309,8 @@ router.post('/refresh', async (req: Request, res: Response) => {
       user: { ...profile, online: isUserConnected(profile.id) },
     });
   } catch (err: any) {
-    console.error('[Auth] refresh error:', err);
-    res.status(500).json({ error: err?.message || 'Refresh failed' });
+    console.error('[Auth] refresh error:', err?.message || err);
+    res.status(500).json({ error: 'Refresh failed' });
   }
 });
 
@@ -408,15 +406,11 @@ router.post('/forgot-password/send-code', authLimiter, async (req: Request, res:
     return;
   }
 
-  const maskEmail = (email: string) => {
-    const at = email.indexOf('@');
-    if (at <= 1) return email[0] + '***' + email.slice(at);
-    const local = email.slice(0, at);
-    const domain = email.slice(at + 1);
-    const dotIdx = domain.lastIndexOf('.');
-    const domainName = dotIdx > 0 ? domain.slice(0, dotIdx) : domain;
-    const tld = dotIdx > 0 ? domain.slice(dotIdx) : '';
-    return local[0] + '***' + '@' + domainName[0] + '***' + tld;
+  // Return the same generic reply for every username. This stops account and
+  // email enumeration and never exposes the real email address.
+  const genericResponse = {
+    success: true,
+    message: 'If that account has an email, a code was sent.',
   };
 
   try {
@@ -424,25 +418,15 @@ router.post('/forgot-password/send-code', authLimiter, async (req: Request, res:
       `SELECT id, username, email FROM profiles WHERE LOWER(username) = LOWER($1)`,
       [username.trim()],
     );
-    if (!profile) {
-      res.json({ success: true, message: 'If that account exists with an email, a code was sent.' });
-      return;
+    if (profile && profile.email) {
+      const { plainCode } = await setPasswordResetCode(profile.id);
+      const sent = await sendPasswordResetCode(profile.email, profile.username, plainCode);
+      if (!sent) console.error('[Auth] reset code email failed to send');
     }
-    if (!profile.email) {
-      res.json({ success: false, reason: 'no_email', message: 'No email is attached to this account. Contact the admin for help.' });
-      return;
-    }
-
-    const { plainCode } = await setPasswordResetCode(profile.id);
-    const sent = await sendPasswordResetCode(profile.email, profile.username, plainCode);
-    if (!sent) {
-      res.status(500).json({ error: 'Failed to send email. Please try again.' });
-      return;
-    }
-    res.json({ success: true, emailMasked: profile.email, message: 'Code sent.' });
+    res.json(genericResponse);
   } catch (err: any) {
-    console.error('[Auth] forgot-password/send-code error:', err);
-    res.status(500).json({ error: 'Failed to send reset code' });
+    console.error('[Auth] forgot-password/send-code error:', err?.message || err);
+    res.json(genericResponse);
   }
 });
 
@@ -471,7 +455,7 @@ router.post('/forgot-password/verify-code', authLimiter, async (req: Request, re
       [username.trim()],
     );
     if (!profile) {
-      res.status(404).json({ error: 'Account not found' });
+      res.status(400).json({ error: 'invalid_or_expired_code' });
       return;
     }
 

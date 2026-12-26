@@ -1,7 +1,6 @@
 import { Router, Request, Response } from 'express';
 import webpush from 'web-push';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
 import { fetchAll, fetchOne } from '../db.js';
 import { verifyAccessToken } from '../auth.js';
 import { getVapidKeys } from '../vapid.js';
@@ -182,15 +181,6 @@ router.post('/subscriptions/cleanup', async (req: Request, res: Response) => {
 
 
 
-
-router.get('/probe-received', (req: Request, res: Response) => {
-  try {
-    appendFileSync('/tmp/echoza-probes.log', `${new Date().toISOString()} ${String(req.query.nonce ?? '')}\n`);
-  } catch {
-    /* ignore */
-  }
-  res.status(204).end();
-});
 
 router.post('/probe', async (req: Request, res: Response) => {
   const authHeader = req.headers.authorization;

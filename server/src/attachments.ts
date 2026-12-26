@@ -48,7 +48,6 @@ const EXT_BY_MIME: Record<string, string> = {
   'image/gif': 'gif',
   'image/webp': 'webp',
   'image/bmp': 'bmp',
-  'image/svg+xml': 'svg',
   'image/avif': 'avif',
   'video/mp4': 'mp4',
   'video/webm': 'webm',
@@ -71,7 +70,7 @@ const EXT_BY_MIME: Record<string, string> = {
 
 const ALLOWED_IMAGE = new Set([
   'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp',
-  'image/svg+xml', 'image/avif',
+  'image/avif',
 ]);
 const ALLOWED_VIDEO = new Set([
   'video/mp4', 'video/webm', 'video/ogg', 'video/quicktime',
@@ -83,13 +82,23 @@ const ALLOWED_AUDIO = new Set([
 ]);
 
 export function isMimeAllowed(mime: string): boolean {
-  const type = detectType(mime);
-  if (type === 'image') return ALLOWED_IMAGE.has(mime);
-  if (type === 'video') return ALLOWED_VIDEO.has(mime);
-  if (type === 'audio') return ALLOWED_AUDIO.has(mime);
-  
-  const lower = mime.toLowerCase();
-  return !(lower.includes('html') || lower.startsWith('text/html'));
+  const lower = String(mime || '').toLowerCase().split(';')[0].trim();
+  if (!lower) return false;
+  const type = detectType(lower);
+  if (type === 'image') return ALLOWED_IMAGE.has(lower);
+  if (type === 'video') return ALLOWED_VIDEO.has(lower);
+  if (type === 'audio') return ALLOWED_AUDIO.has(lower);
+  // Files are served as downloads. Still reject active web content here so
+  // it can never be stored or served inline by mistake.
+  return !(
+    lower.includes('html') ||
+    lower === 'application/xml' ||
+    lower === 'text/xml' ||
+    lower.endsWith('+xml') ||
+    lower.includes('svg') ||
+    lower.includes('javascript') ||
+    lower.includes('ecmascript')
+  );
 }
 
 function cleanName(name: string, ext: string): string {
@@ -106,7 +115,7 @@ export async function saveAttachment(opts: {
   mime?: string;
   name?: string;
 }): Promise<StoredAttachment> {
-  let mime = (opts.mime || '').toLowerCase();
+  let mime = (opts.mime || '').toLowerCase().split(';')[0].trim();
   let base64 = opts.data;
   if (/^data:/i.test(base64)) {
     const comma = base64.indexOf(',');
