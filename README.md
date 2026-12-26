@@ -2,9 +2,7 @@
   <img src="client/public/icon-192-v2.png" width="96" height="96" alt="Echoza logo" />
 </p>
 
-<h1 align="center">Echoza</h1>
-
-<p align="center"><strong>Friends, not phones</strong></p>
+<h1 align="center">Echoza<br /><sub>Friends, not phones</sub></h1>
 
 <p align="center">
   <a href="https://www.oracle.com/cloud/"><img src="docs/oracle-cloud-logo.svg" alt="Oracle Cloud logo" width="64" height="40" /></a><br />
