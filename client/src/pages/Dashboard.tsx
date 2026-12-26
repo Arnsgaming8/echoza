@@ -19,6 +19,7 @@ import { useAuth } from '../contexts/AuthContext';
 
 import { FiMessageSquare, FiChevronDown } from 'react-icons/fi';
 import { apiUrl } from '../utils/api';
+import { formatMessagePreview } from '../utils/messageText';
 import { addToOutbox, loadOutbox, removeFromOutbox } from '../utils/messageOutbox';
 import { canIOSReceivePush, isIOS } from '../utils/iosCapability';
 import { getDeviceId } from '../utils/deviceId';
@@ -40,6 +41,7 @@ interface Attachment {
   mime: string;
   size: number;
   data?: string;
+  url?: string;
 }
 
 interface Contact {
@@ -1053,7 +1055,7 @@ export default function Dashboard() {
           socket.emit('message:read', { messageId: message.id, conversationId: message.conversationId });
         }, 500);
       } else {
-        notify('Echoza', senderName + ': ' + (message.content || 'Sent an attachment'), message.conversationId, { conversationId: message.conversationId, url: '/' });
+        notify('Echoza', senderName + ': ' + (formatMessagePreview(message.content) || 'Sent an attachment'), message.conversationId, { conversationId: message.conversationId, url: '/' });
       }
 
       socket.emit('conversations:list');

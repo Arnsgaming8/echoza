@@ -1,6 +1,7 @@
 import React from 'react';
 import styled from 'styled-components';
 import { useAuth } from '../../../contexts/AuthContext';
+import { getMissedCallKind, getMissedCallLabel } from '../../../utils/messageText';
 import { FiFile, FiImage, FiVideo, FiPhone, FiDownload, FiCheckCircle, FiCircle, FiClock, FiRotateCcw } from 'react-icons/fi';
 
 interface Attachment {
@@ -9,6 +10,7 @@ interface Attachment {
   mime: string;
   size: number;
   data?: string;
+  url?: string;
 }
 
 interface Message {
@@ -64,8 +66,7 @@ const Bubble = styled.div<{ $isSent: boolean }>`
   border-radius: ${({ theme }) => theme.radius.lg};
   background: ${({ $isSent, theme }) =>
     $isSent ? theme.colors.bubble.sent : theme.colors.bubble.received};
-  color: ${({ $isSent, theme }) =>
-    $isSent ? theme.colors.text.white : theme.colors.text.primary};
+  color: ${({ theme }) => theme.colors.text.primary};
   border-bottom-${({ $isSent }) => ($isSent ? 'right' : 'left')}-radius: 4px;
   word-wrap: break-word;
   white-space: pre-wrap;
@@ -89,13 +90,13 @@ const ImageAtt = styled.img`
   display: block;
 `;
 
-const FileAtt = styled.a<{ $isSent: boolean }>`
+const FileAtt = styled.a`
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 8px 12px;
   border-radius: ${({ theme }) => theme.radius.sm};
-  background: ${({ $isSent }) => ($isSent ? 'rgba(255,255,255,0.15)' : 'rgba(0,0,0,0.05)')};
+  background: ${({ theme }) => theme.colors.bg.glass};
   color: inherit;
   text-decoration: none;
   transition: opacity 0.2s;
@@ -159,8 +160,7 @@ const MetaRow = styled.div<{ $isSent: boolean }>`
 
 const Time = styled.span<{ $isSent: boolean }>`
   font-size: 11px;
-  color: ${({ $isSent, theme }) =>
-    $isSent ? theme.colors.secondary.warmGray : theme.colors.secondary.warmGray};
+  color: ${({ theme }) => theme.colors.secondary.warmGray};
 `;
 
 const ReadLabel = styled.span<{ $read: boolean }>`
@@ -222,6 +222,8 @@ function linkify(text: string) {
 export default function MessageBubble({ message, showSenderName, deleteMode, isSelected, onToggleSelect }: MessageBubbleProps) {
   const { user } = useAuth();
   const isSent = message.senderId === user?.id;
+  const missedKind = message.content ? getMissedCallKind(message.content) : null;
+  const missedLabel = message.content ? getMissedCallLabel(message.content) : '';
 
   const formatTime = (timeStr: string) => {
     const date = new Date(timeStr);
@@ -242,19 +244,23 @@ export default function MessageBubble({ message, showSenderName, deleteMode, isS
         <Bubble $isSent={isSent}>
           {message.attachments && message.attachments.length > 0 && (
             <AttachmentGrid>
-              {message.attachments.map((att, i) => (
-                att.type === 'image' && att.data ? (
-                  <ImageAtt key={i} src={att.data} alt={att.name} />
-                ) : att.type === 'video' && att.data ? (
-                  <video controls style={{ maxWidth: '100%', maxHeight: 200, borderRadius: '8px' }}>
-                    <source src={att.data} type={att.mime} />
-                  </video>
-                ) : att.type === 'audio' && att.data ? (
-                  <AudioPlayer controls src={att.data}>
-                    <source src={att.data} type={att.mime} />
-                  </AudioPlayer>
-                ) : (
-                  <FileAtt key={i} href={att.data || '#'} download={att.name} $isSent={isSent}>
+              {message.attachments.map((att, i) => {
+                const src = att.data || att.url;
+                if (att.type === 'image' && src) {
+                  return <ImageAtt key={i} src={src} alt={att.name} />;
+                }
+                if (att.type === 'video' && src) {
+                  return (
+                    <video key={i} controls playsInline style={{ maxWidth: '100%', maxHeight: 200, borderRadius: '8px' }}>
+                      <source src={src} type={att.mime} />
+                    </video>
+                  );
+                }
+                if (att.type === 'audio' && src) {
+                  return <AudioPlayer key={i} controls src={src} />;
+                }
+                return (
+                  <FileAtt key={i} href={src || '#'} download={att.name}>
                     <FileIconWrap>{attIcon(att.type)}</FileIconWrap>
                     <FileInfo>
                       <FileName>{att.name}</FileName>
@@ -262,17 +268,17 @@ export default function MessageBubble({ message, showSenderName, deleteMode, isS
                     </FileInfo>
                     <FiDownload style={{ marginLeft: 'auto', opacity: 0.6 }} />
                   </FileAtt>
-                )
-              ))}
+                );
+              })}
             </AttachmentGrid>
           )}
           {message.content && (
-            message.content.startsWith('\uD83D\uDCDE') || message.content.startsWith('\uD83D\uDCF9') ? (
+            missedKind ? (
               <MissedBubble>
                 <MissedIcon>
-                  {message.content.startsWith('\uD83D\uDCDE') ? <FiPhone /> : <FiVideo />}
+                  {missedKind === 'video' ? <FiVideo /> : <FiPhone />}
                 </MissedIcon>
-                <MissedLabel>{message.content.slice(2)}</MissedLabel>
+                <MissedLabel>{missedLabel}</MissedLabel>
               </MissedBubble>
             ) : (
               <BubbleText>{linkify(message.content)}</BubbleText>
@@ -288,7 +294,7 @@ export default function MessageBubble({ message, showSenderName, deleteMode, isS
                   <FiClock />
                 </ReadLabel>
               ) : (message as any)._failed ? (
-                <ReadLabel $read={false} title="Failed — tap to retry">
+                <ReadLabel $read={false} title="Failed. Tap to retry.">
                   <FiRotateCcw />
                 </ReadLabel>
               ) : (

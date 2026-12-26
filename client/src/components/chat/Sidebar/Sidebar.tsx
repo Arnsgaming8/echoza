@@ -3,6 +3,7 @@ import styled, { keyframes } from 'styled-components';
 import { Avatar, Badge, StatusDot } from '../../common';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useSocket } from '../../../contexts/SocketContext';
+import { formatMessagePreview } from '../../../utils/messageText';
 import { FiSettings, FiSearch, FiMessageSquare, FiPlus, FiUsers, FiX, FiTrash2 } from 'react-icons/fi';
 
 interface Contact {
@@ -184,6 +185,8 @@ const SearchBar = styled.div`
 
 const SearchInput = styled.input`
   flex: 1;
+  width: 100%;
+  min-width: 0;
   padding: 10px 14px 10px 36px;
   border-radius: ${({ theme }) => theme.radius.md};
   background: ${({ theme }) => theme.colors.bg.input};
@@ -197,7 +200,7 @@ const SearchInput = styled.input`
 
 const SearchIcon = styled(FiSearch)`
   position: absolute;
-  left: 28px;
+  left: 12px;
   top: 50%;
   transform: translateY(-50%);
   color: ${({ theme }) => theme.colors.secondary.warmGray};
@@ -463,7 +466,7 @@ export default function Sidebar({
                     <ChatNameContent text={conv.isGroup ? conv.groupName : conv.contact?.username} />
                     {conv.isGroup && <GroupLabel>group</GroupLabel>}
                   </ChatName>
-                  <LastMessage>{conv.lastMessage || 'No messages yet'}</LastMessage>
+                  <LastMessage>{formatMessagePreview(conv.lastMessage) || 'No messages yet'}</LastMessage>
                 </ChatInfo>
                 <TimeBadge>
                   <Time>{formatTime(conv.lastTime)}</Time>
