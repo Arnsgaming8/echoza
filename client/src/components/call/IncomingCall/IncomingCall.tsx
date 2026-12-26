@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import styled, { keyframes } from 'styled-components';
 import { Avatar } from '../../common';
 import { FiPhone, FiPhoneOff, FiChevronDown, FiMessageSquare, FiBell } from 'react-icons/fi';
+import { playRingtoneFile } from '../../../utils/audioUnlock';
 
 const pulse = keyframes`
   0% { box-shadow: 0 0 0 0 rgba(52, 199, 89, 0.5); }
@@ -203,49 +204,16 @@ interface IncomingCallProps {
 
 export default function IncomingCall({ caller, type, groupName, onAccept, onDecline }: IncomingCallProps) {
 
+  const ringtoneRef = useRef<{ stop: () => void } | null>(null);
+
   useEffect(() => {
-    let ctx: AudioContext | undefined;
-    let osc: OscillatorNode | undefined;
-    let gain: GainNode | undefined;
     try {
-      ctx = new AudioContext();
-      osc = ctx.createOscillator();
-      gain = ctx.createGain();
-      osc.type = 'triangle';
-      gain.gain.value = 0;
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      const now = ctx.currentTime;
-      const step = 0.25;
-      const vol = 0.08;
-      for (let i = 0; i < 240; i++) {
-        const p = i % 10;
-        const t = now + i * step;
-        if (p === 0) {
-          gain.gain.setValueAtTime(0, t);
-          gain.gain.linearRampToValueAtTime(vol, t + 0.05);
-          osc.frequency.setValueAtTime(523, t);
-        } else if (p === 1) {
-          gain.gain.linearRampToValueAtTime(0, t + 0.05);
-        } else if (p === 4) {
-          gain.gain.setValueAtTime(0, t);
-          gain.gain.linearRampToValueAtTime(vol, t + 0.05);
-          osc.frequency.setValueAtTime(659, t);
-        } else if (p === 5) {
-          gain.gain.linearRampToValueAtTime(0, t + 0.05);
-        }
-      }
+      ringtoneRef.current?.stop();
+      ringtoneRef.current = playRingtoneFile();
     } catch {}
     return () => {
-      try {
-        if (ctx && ctx.state !== 'closed') {
-          if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-          osc?.stop();
-          gain?.disconnect();
-          ctx.close();
-        }
-      } catch {}
+      try { ringtoneRef.current?.stop(); } catch {}
+      ringtoneRef.current = null;
     };
   }, []);
 

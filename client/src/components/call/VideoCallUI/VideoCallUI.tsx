@@ -1,8 +1,11 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import styled, { keyframes, css } from 'styled-components';
 import { Socket } from 'socket.io-client';
-import { FiMic, FiMicOff, FiCamera, FiCameraOff, FiRotateCw, FiX, FiSettings, FiMonitor, FiMaximize2 } from 'react-icons/fi';
+import { FiMic, FiMicOff, FiCamera, FiCameraOff, FiX, FiSettings, FiMonitor } from 'react-icons/fi';
 import { useCall } from '../../../utils/useCall';
+import { isIOS } from '../../../utils/iosCapability';
+import { enableCallAudioSession, startIosWakeLock } from '../../../utils/audioUnlock';
+import useCallPip from '../../../utils/useCallPip';
 
 const fadeIn = keyframes`
   from { opacity: 0; }
@@ -29,15 +32,25 @@ const RemoteVideo = styled.video`
   background: #1a1a1a;
 `;
 
+// Separate audio element for iOS. A plain audio element keeps playing when
+// the app is out of view, while a muted video element does not need to.
+const RemoteAudio = styled.audio`
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+`;
+
 const LocalVideo = styled.video<{ $x: number; $y: number }>`
   position: absolute;
   width: 160px;
   height: 220px;
   border-radius: 20px;
-  object-fit: cover;
+  object-fit: contain;
+  transition: width 0.2s ease, height 0.2s ease;
   background: #333;
   box-shadow: 0 4px 24px rgba(0,0,0,0.6);
-  transform: scaleX(-1);
   cursor: grab;
   left: ${({ $x }) => $x}px;
   top: ${({ $y }) => $y}px;
@@ -106,10 +119,6 @@ const BottomControlsBar = styled.div<{ $visible: boolean }>`
   opacity: ${({ $visible }) => $visible ? 1 : 0};
   transition: opacity 0.3s ease;
   pointer-events: ${({ $visible }) => $visible ? 'auto' : 'none'};
-  @media (max-width: 480px) {
-    gap: 6px;
-    padding: 16px 6px 40px;
-  }
 `;
 
 const CtrlBtn = styled.button<{ $danger?: boolean; $active?: boolean; $bg?: string }>`
@@ -121,11 +130,6 @@ const CtrlBtn = styled.button<{ $danger?: boolean; $active?: boolean; $bg?: stri
   justify-content: center;
   font-size: 20px;
   transition: all 0.15s ease;
-  @media (max-width: 480px) {
-    width: 42px;
-    height: 42px;
-    font-size: 17px;
-  }
   background: ${({ $danger, $active, $bg }) =>
     $bg ? $bg :
     $danger ? '#ff3b30' :
@@ -140,11 +144,6 @@ const EndCallBtn = styled.button`
   width: 56px;
   height: 56px;
   border-radius: 50%;
-  @media (max-width: 480px) {
-    width: 48px;
-    height: 48px;
-    font-size: 21px;
-  }
   background: #ff3b30;
   color: white;
   font-size: 24px;
@@ -300,6 +299,23 @@ const CloseBtn = styled.button`
   &:hover { background: rgba(255,255,255,0.1); color: white; }
 `;
 
+const ErrorPill = styled.div`
+  position: absolute;
+  top: 90px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(255, 59, 48, 0.9);
+  color: white;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 8px 16px;
+  border-radius: 20px;
+  z-index: 15;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.4);
+  max-width: 80%;
+  text-align: center;
+`;
+
 const TapHint = styled.div`
   position: absolute;
   bottom: 120px;
@@ -380,24 +396,28 @@ const CameraOffLabel = styled.p`
 type SnapCorner = 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
 const CORNER_PADDING = 20;
 
-function getCornerPos(corner: SnapCorner): { x: number; y: number } {
+function getCornerPos(corner: SnapCorner, w = 160, h = 220): { x: number; y: number } {
   const ww = window.innerWidth;
   const wh = window.innerHeight;
+  const right = Math.max(CORNER_PADDING, ww - w - CORNER_PADDING);
+  const bottom = Math.max(80, wh - h - 40);
   switch (corner) {
-    case 'bottom-right': return { x: ww - 180, y: wh - 260 };
-    case 'bottom-left': return { x: CORNER_PADDING, y: wh - 260 };
-    case 'top-right': return { x: ww - 180, y: 80 };
+    case 'bottom-right': return { x: right, y: bottom };
+    case 'bottom-left': return { x: CORNER_PADDING, y: bottom };
+    case 'top-right': return { x: right, y: 80 };
     case 'top-left': return { x: CORNER_PADDING, y: 80 };
   }
 }
 
-function nearestCorner(x: number, y: number): SnapCorner {
+function nearestCorner(x: number, y: number, w = 160, h = 220): SnapCorner {
   const ww = window.innerWidth;
   const wh = window.innerHeight;
+  const right = Math.max(CORNER_PADDING, ww - w - CORNER_PADDING);
+  const bottom = Math.max(80, wh - h - 40);
   const corners: { key: SnapCorner; x: number; y: number }[] = [
-    { key: 'bottom-right', x: ww - 180, y: wh - 260 },
-    { key: 'bottom-left', x: CORNER_PADDING, y: wh - 260 },
-    { key: 'top-right', x: ww - 180, y: 80 },
+    { key: 'bottom-right', x: right, y: bottom },
+    { key: 'bottom-left', x: CORNER_PADDING, y: bottom },
+    { key: 'top-right', x: right, y: 80 },
     { key: 'top-left', x: CORNER_PADDING, y: 80 },
   ];
   let best = corners[0];
@@ -422,13 +442,15 @@ interface VideoCallUIProps {
 export default function VideoCallUI({ contact, onEnd, socket, user, direction, initialSdp, initialCandidates }: VideoCallUIProps) {
   const {
     localStream, remoteStream, isMuted, isCameraOn, audioLevel, connected, callStatus, callError, seconds,
+    cameraToggleKey,
     receiverReachable,
-    toggleMute, toggleCamera, toggleScreenShare, flipCamera, switchAudioDevice, resumePlayback, setPlaybackVolume, handleEnd, formatTime,
-    isScreenSharing,
+    toggleMute, toggleCamera, flipCamera, switchAudioDevice, resumePlayback, setPlaybackVolume, handleEnd, formatTime,
+    isScreenSharing, toggleScreenShare,
   } = useCall({ socket, contact, user, direction, initialSdp, initialCandidates, type: 'video', onEnd });
 
   const [controlsVisible, setControlsVisible] = useState(true);
   const [localPos, setLocalPos] = useState(() => getCornerPos('bottom-right'));
+  const [localFrame, setLocalFrame] = useState({ w: 160, h: 220 });
   const [showSettings, setShowSettings] = useState(false);
   const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
   const [audioOutputs, setAudioOutputs] = useState<MediaDeviceInfo[]>([]);
@@ -436,15 +458,72 @@ export default function VideoCallUI({ contact, onEnd, socket, user, direction, i
   const [selectedSpeaker, setSelectedSpeaker] = useState('');
   const [volume, setVolume] = useState(1);
   const [remoteCameraOff, setRemoteCameraOff] = useState(false);
-  const [isPipActive, setIsPipActive] = useState(false);
 
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
-  const pipWindowRef = useRef<Window | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement>(null);
   const controlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragStartRef = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const snapCornerRef = useRef<SnapCorner>('bottom-right');
   const tapHintRef = useRef<HTMLDivElement>(null);
+
+  const ended = callStatus === 'missed' || callStatus === 'declined' || callStatus === 'failed';
+
+  const pip = useCallPip({
+    active: !ended && connected,
+    title: contact.username,
+    remoteStream,
+    localStream,
+    remoteCameraOff,
+    isMuted,
+    isCameraOn,
+    seconds,
+    onToggleMute: toggleMute,
+    onToggleCamera: toggleCamera,
+    onEnd: handleEnd,
+  });
+
+  const handleMiniWindow = useCallback(async () => {
+    const v = remoteVideoRef.current as any;
+    if ((document as any).pictureInPictureElement) {
+      try { await (document as any).exitPictureInPicture?.(); } catch { /* ignore */ }
+      return;
+    }
+    // Safari needs the video PiP call inside the tap, before any await.
+    if (!pip.docPipSupported && v && typeof v.webkitSetPresentationMode === 'function') {
+      try {
+        if (typeof v.webkitSupportsPresentationMode !== 'function' || v.webkitSupportsPresentationMode('picture-in-picture')) {
+          if (v.webkitPresentationMode !== 'picture-in-picture') {
+            v.webkitSetPresentationMode('picture-in-picture');
+          }
+          // iPhone may ignore PiP from an inline video. If it did not switch,
+          // enter fullscreen first and then switch to PiP.
+          setTimeout(() => {
+            if (v.webkitPresentationMode === 'picture-in-picture') return;
+            const startPip = () => {
+              try { v.webkitSetPresentationMode('picture-in-picture'); } catch { /* ignore */ }
+            };
+            v.addEventListener('webkitbeginfullscreen', startPip, { once: true });
+            try {
+              if (typeof v.webkitEnterFullscreen === 'function') v.webkitEnterFullscreen();
+              else startPip();
+            } catch { startPip(); }
+          }, 350);
+          return;
+        }
+      } catch { /* fall through */ }
+    }
+    const opened = await pip.openFloat();
+    if (opened) return;
+    if (!v) return;
+    try {
+      if (typeof v.requestPictureInPicture === 'function') {
+        await v.requestPictureInPicture();
+      } else if (typeof v.webkitSetPresentationMode === 'function') {
+        v.webkitSetPresentationMode('picture-in-picture');
+      }
+    } catch { /* ignore */ }
+  }, [pip.openFloat, pip.docPipSupported]);
 
   useEffect(() => {
     resumePlayback();
@@ -467,48 +546,198 @@ export default function VideoCallUI({ contact, onEnd, socket, user, direction, i
   }, [connected]);
 
   
-  useEffect(() => { if (localVideoRef.current && localStream) localVideoRef.current.srcObject = localStream; }, [localStream]);
-  useEffect(() => { if (remoteVideoRef.current && remoteStream) { remoteVideoRef.current.srcObject = remoteStream; remoteVideoRef.current.play().catch(() => {}); } }, [remoteStream]);
+  useEffect(() => {
+    const v = localVideoRef.current;
+    if (!v || !localStream) return;
+    v.srcObject = localStream;
+    const updateFrame = () => {
+      const vw = v.videoWidth;
+      const vh = v.videoHeight;
+      if (!vw || !vh) return;
+      const dims = vh > vw
+        ? { w: Math.max(110, Math.round(220 * vw / vh)), h: 220 }
+        : { w: 220, h: Math.max(100, Math.round(220 * vh / vw)) };
+      setLocalFrame(prev => (prev.w === dims.w && prev.h === dims.h ? prev : dims));
+    };
+    v.onloadedmetadata = updateFrame;
+    v.onresize = updateFrame;
+    updateFrame();
+  }, [localStream, isCameraOn]);
 
   useEffect(() => {
-    const video = remoteVideoRef.current;
-    if (!video) return;
-    const onEnter = () => setIsPipActive(true);
-    const onLeave = () => setIsPipActive(false);
-    video.addEventListener('enterpictureinpicture', onEnter);
-    video.addEventListener('leavepictureinpicture', onLeave);
-    return () => {
-      video.removeEventListener('enterpictureinpicture', onEnter);
-      video.removeEventListener('leavepictureinpicture', onLeave);
-    };
-  }, [remoteStream, callStatus]);
+    setLocalPos(getCornerPos(snapCornerRef.current, localFrame.w, localFrame.h));
+  }, [localFrame.w, localFrame.h]);
+  useEffect(() => {
+    const v = remoteVideoRef.current;
+    if (v && remoteStream) {
+      v.srcObject = remoteStream;
+      v.muted = isIOS();
+      v.play().catch(() => {});
+    }
+    const a = remoteAudioRef.current;
+    if (a && remoteStream && isIOS()) {
+      a.srcObject = new MediaStream(remoteStream.getAudioTracks());
+      a.volume = volume;
+      a.play().catch(() => {});
+    }
+  }, [remoteStream]);
 
   useEffect(() => {
     if (!connected) return;
-    const onVisibility = () => {
-      if (document.visibilityState !== 'hidden') return;
-      const video = remoteVideoRef.current;
-      if (!video || pipWindowRef.current || document.pictureInPictureElement) return;
-      if (!document.pictureInPictureEnabled || video.readyState < 2) return;
-      video.requestPictureInPicture().catch(() => {});
+    const enterPip = () => {
+      // Keep auto PiP on during screen share too. The PiP window keeps the
+      // remote video and audio alive when the app goes out of view.
+      if (pip.floatOpen) return;
+      if ((document as any).pictureInPictureElement) return;
+      const v = remoteVideoRef.current as any;
+      const openNative = async () => {
+        if (!v) return false;
+        try {
+          if (v.paused) { try { await v.play(); } catch { /* ignore */ } }
+          if (typeof v.requestPictureInPicture === 'function') {
+            await v.requestPictureInPicture();
+            return true;
+          }
+          if (typeof v.webkitSetPresentationMode === 'function') {
+            if (typeof v.webkitSupportsPresentationMode !== 'function' || v.webkitSupportsPresentationMode('picture-in-picture')) {
+              v.webkitSetPresentationMode('picture-in-picture');
+              return true;
+            }
+          }
+        } catch { /* ignore */ }
+        return false;
+      };
+      void openNative().then(ok => {
+        if (ok || pip.floatOpen) return;
+        // Fallback to the floating window when native PiP is not available.
+        if (pip.docPipSupported) void pip.openFloat();
+      });
     };
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [connected]);
+    const exitPip = () => {
+      const doc = document as any;
+      if (typeof doc.exitPictureInPicture === 'function' && doc.pictureInPictureElement) {
+        doc.exitPictureInPicture().catch(() => {});
+      }
+      if (isIOS()) {
+        const v = remoteVideoRef.current as any;
+        if (v && typeof v.webkitSetPresentationMode === 'function') {
+          v.webkitSetPresentationMode('inline');
+        }
+      }
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') enterPip();
+      else exitPip();
+    };
+    window.addEventListener('pagehide', enterPip);
+    window.addEventListener('blur', enterPip);
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pageshow', exitPip);
+    return () => {
+      window.removeEventListener('pagehide', enterPip);
+      window.removeEventListener('blur', enterPip);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pageshow', exitPip);
+      exitPip();
+    };
+  }, [connected, pip.floatOpen, pip.docPipSupported, pip.openFloat]);
+
+  // After screen sharing starts, resume call audio so the iOS audio session
+  // refresh does not leave the call silent.
+  useEffect(() => {
+    if (!isScreenSharing || !connected) return;
+    resumePlayback();
+    const v = remoteVideoRef.current;
+    if (v) v.play().catch(() => {});
+    const a = remoteAudioRef.current;
+    if (a) {
+      if (remoteStream) a.srcObject = new MediaStream(remoteStream.getAudioTracks());
+      a.volume = volume;
+      a.play().catch(() => {});
+    }
+  }, [isScreenSharing, connected, resumePlayback]);
+
+  // Mute the main video while the floating window plays the same stream so
+  // audio does not double up or echo.
+  useEffect(() => {
+    const v = remoteVideoRef.current;
+    if (v) v.muted = isIOS() || pip.floatOpen;
+  }, [pip.floatOpen, remoteStream]);
 
   useEffect(() => {
-    if (callStatus !== 'missed' && callStatus !== 'declined' && callStatus !== 'failed') return;
-    pipWindowRef.current?.close();
-    pipWindowRef.current = null;
-    if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
-    setIsPipActive(false);
-  }, [callStatus]);
+    const a = remoteAudioRef.current;
+    if (a) a.volume = volume;
+  }, [volume]);
 
-  useEffect(() => () => {
-    pipWindowRef.current?.close();
-    pipWindowRef.current = null;
-    if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
-  }, []);
+  // When the app comes back, resume audio and flush stale buffered media so
+  // sound does not stay delayed.
+  useEffect(() => {
+    const resync = () => {
+      if (document.visibilityState !== 'visible') return;
+      resumePlayback();
+      if (pip.floatOpen) return;
+      const v = remoteVideoRef.current;
+      if (v && remoteStream) {
+        try {
+          v.srcObject = null;
+          v.srcObject = remoteStream;
+          v.play().catch(() => {});
+        } catch { /* ignore */ }
+      }
+      const a = remoteAudioRef.current;
+      if (a && remoteStream && isIOS()) {
+        try {
+          a.srcObject = new MediaStream(remoteStream.getAudioTracks());
+          a.play().catch(() => {});
+        } catch { /* ignore */ }
+      }
+    };
+    document.addEventListener('visibilitychange', resync);
+    window.addEventListener('pageshow', resync);
+    return () => {
+      document.removeEventListener('visibilitychange', resync);
+      window.removeEventListener('pageshow', resync);
+    };
+  }, [remoteStream, pip.floatOpen, resumePlayback]);
+
+  // Keep the remote audio element playing when the app goes out of view on
+  // iOS, both in normal calls and during screen share.
+  useEffect(() => {
+    if (!isIOS()) return;
+    const keepAudioPlaying = () => {
+      const a = remoteAudioRef.current;
+      if (!a) return;
+      enableCallAudioSession();
+      startIosWakeLock();
+      if (remoteStream) {
+        const tracks = remoteStream.getAudioTracks();
+        const cur = a.srcObject as MediaStream | null;
+        if (tracks.length > 0 && (!cur || cur.getAudioTracks()[0] !== tracks[0])) {
+          a.srcObject = new MediaStream(tracks);
+        }
+      }
+      a.volume = volume;
+      if (a.paused) a.play().catch(() => {});
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') keepAudioPlaying();
+    };
+    const onPause = () => { setTimeout(keepAudioPlaying, 150); };
+    const a = remoteAudioRef.current;
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', keepAudioPlaying);
+    window.addEventListener('echoza-call-audio-kick', keepAudioPlaying as EventListener);
+    a?.addEventListener('pause', onPause);
+    a?.addEventListener('ended', onPause);
+    keepAudioPlaying();
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', keepAudioPlaying);
+      window.removeEventListener('echoza-call-audio-kick', keepAudioPlaying as EventListener);
+      a?.removeEventListener('pause', onPause);
+      a?.removeEventListener('ended', onPause);
+    };
+  }, [connected, remoteStream, volume]);
 
   
   useEffect(() => {
@@ -557,57 +786,18 @@ export default function VideoCallUI({ contact, onEnd, socket, user, direction, i
     if (remoteVideoRef.current && 'setSinkId' in remoteVideoRef.current) {
       (remoteVideoRef.current as any).setSinkId(deviceId).catch(() => {});
     }
+    if (remoteAudioRef.current && 'setSinkId' in remoteAudioRef.current) {
+      (remoteAudioRef.current as any).setSinkId(deviceId).catch(() => {});
+    }
   }, []);
 
   const handleVolumeChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const v = parseFloat(e.target.value);
     setVolume(v);
+    if (remoteVideoRef.current) remoteVideoRef.current.volume = v;
+    if (remoteAudioRef.current) remoteAudioRef.current.volume = v;
     setPlaybackVolume(v);
   }, [setPlaybackVolume]);
-
-  const handleTogglePiP = useCallback(async () => {
-    const video = remoteVideoRef.current;
-    if (!video) return;
-    const dpip = (window as any).documentPictureInPicture;
-    if (pipWindowRef.current) {
-      pipWindowRef.current.close();
-      pipWindowRef.current = null;
-      setIsPipActive(false);
-      return;
-    }
-    if (document.pictureInPictureElement) {
-      await document.exitPictureInPicture().catch(() => {});
-      return;
-    }
-    if (dpip && typeof dpip.requestWindow === 'function') {
-      try {
-        const win: Window = await dpip.requestWindow({ width: 360, height: 240 });
-        pipWindowRef.current = win;
-        win.document.title = `Echoza call with ${contact.username}`;
-        win.document.body.style.cssText = 'margin:0;background:#000;overflow:hidden;';
-        const clone = win.document.createElement('video');
-        clone.autoplay = true;
-        clone.playsInline = true;
-        clone.muted = true;
-        clone.style.cssText = 'width:100%;height:100%;object-fit:cover;';
-        clone.srcObject = video.srcObject;
-        win.document.body.appendChild(clone);
-        clone.play().catch(() => {});
-        win.addEventListener('pagehide', () => {
-          pipWindowRef.current = null;
-          setIsPipActive(false);
-        });
-        setIsPipActive(true);
-        return;
-      } catch {
-        pipWindowRef.current = null;
-      }
-    }
-    try {
-      await video.requestPictureInPicture();
-      setIsPipActive(true);
-    } catch {}
-  }, [contact.username]);
 
   const handlePointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
@@ -626,13 +816,15 @@ export default function VideoCallUI({ contact, onEnd, socket, user, direction, i
   const handlePointerUp = (e: React.PointerEvent) => {
     if (!dragStartRef.current) return;
     (e.target as HTMLElement).releasePointerCapture(e.pointerId);
-    const corner = nearestCorner(localPos.x, localPos.y);
+    const corner = nearestCorner(localPos.x, localPos.y, localFrame.w, localFrame.h);
     snapCornerRef.current = corner;
-    setLocalPos(getCornerPos(corner));
+    setLocalPos(getCornerPos(corner, localFrame.w, localFrame.h));
     dragStartRef.current = null;
   };
 
-  const ended = callStatus === 'missed' || callStatus === 'declined' || callStatus === 'failed';
+  const canScreenShare = typeof navigator !== 'undefined'
+    && !!navigator.mediaDevices
+    && typeof navigator.mediaDevices.getDisplayMedia === 'function';
 
   return (
     <Overlay onClick={() => { setControlsVisible(true); hideControlsTimeout(); resumePlayback(); }} onTouchStart={() => resumePlayback()}>
@@ -703,7 +895,8 @@ export default function VideoCallUI({ contact, onEnd, socket, user, direction, i
 
       {!ended && (
         <>
-          <RemoteVideo ref={remoteVideoRef} autoPlay playsInline />
+          <RemoteVideo ref={remoteVideoRef} autoPlay playsInline muted={isIOS()} />
+          {isIOS() && <RemoteAudio ref={remoteAudioRef} autoPlay playsInline />}
           {remoteCameraOff && connected && (
             <RemoteAvatarOverlay>
               <CameraOffAvatar>
@@ -723,14 +916,15 @@ export default function VideoCallUI({ contact, onEnd, socket, user, direction, i
       )}
 
       {!ended && isCameraOn && localStream && localStream.getVideoTracks().length > 0 && (
-        <LocalVideo
+        <    LocalVideo
+          key={`local-vid-${cameraToggleKey}`}
           ref={localVideoRef}
           autoPlay playsInline muted
           $x={localPos.x} $y={localPos.y}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          style={{ touchAction: 'none' }}
+          style={{ touchAction: 'none', width: localFrame.w, height: localFrame.h }}
         />
       )}
 
@@ -744,6 +938,10 @@ export default function VideoCallUI({ contact, onEnd, socket, user, direction, i
         </TopStatusBar>
       )}
 
+      {callError && connected && (
+        <ErrorPill>{callError}</ErrorPill>
+      )}
+
       {!ended && <div ref={tapHintRef}><TapHint>Tap anywhere for controls</TapHint></div>}
 
       {!ended && (
@@ -751,18 +949,22 @@ export default function VideoCallUI({ contact, onEnd, socket, user, direction, i
           <CtrlBtn $active={!isMuted} onClick={e => { e.stopPropagation(); toggleMute(); }}>
             {isMuted ? <FiMicOff /> : <FiMic />}
           </CtrlBtn>
-          <CtrlBtn $active={isCameraOn} onClick={e => { e.stopPropagation(); toggleCamera(); }}>
+          <CtrlBtn $active={isCameraOn} style={{ opacity: isScreenSharing ? 0.4 : 1 }} onClick={e => { e.stopPropagation(); if (!isScreenSharing) toggleCamera(); }}>
             {isCameraOn ? <FiCamera /> : <FiCameraOff />}
           </CtrlBtn>
-          <CtrlBtn $active={isScreenSharing} title="Share screen" aria-label="Share screen" onClick={e => { e.stopPropagation(); void toggleScreenShare(); }}>
-            <FiMonitor />
+          {connected && canScreenShare && localStream && localStream.getVideoTracks().length > 0 && (
+            <CtrlBtn $active={isScreenSharing} onClick={e => { e.stopPropagation(); toggleScreenShare(); }}>
+              <FiMonitor />
+            </CtrlBtn>
+          )}
+          <CtrlBtn $active style={{ opacity: isScreenSharing ? 0.4 : 1 }} onClick={e => { e.stopPropagation(); if (!isScreenSharing) flipCamera(); }}>
+            <svg xmlns="http://www.w3.org/2000/svg" height="25px" viewBox="0 -960 960 960" width="25px" fill="currentColor"><path d="M480-240q79 0 136-53.5T678-426l30 28 42-42-100-100-100 100 42 42 26-26q-6 53-45 88.5T480-300q-13 0-25.5-2.5T430-310l-44 44q22 12 45.5 19t48.5 7ZM310-340l100-100-42-42-26 26q6-53 45-88.5t93-35.5q13 0 25.5 2.5T530-570l44-44q-22-12-45.5-19t-48.5-7q-79 0-136 53.5T282-454l-30-28-42 42 100 100ZM160-120q-33 0-56.5-23.5T80-200v-480q0-33 23.5-56.5T160-760h126l74-80h240l74 80h126q33 0 56.5 23.5T880-680v480q0 33-23.5 56.5T800-120H160Zm0-80h640v-480H638l-73-80H395l-73 80H160v480Zm320-240Z"/></svg>
           </CtrlBtn>
-          <CtrlBtn $active={isPipActive} title="Floating call window" aria-label="Floating call window" onClick={e => { e.stopPropagation(); void handleTogglePiP(); }}>
-            <FiMaximize2 />
-          </CtrlBtn>
-          <CtrlBtn $active onClick={e => { e.stopPropagation(); flipCamera(); }}>
-            <FiRotateCw />
-          </CtrlBtn>
+          {pip.canPip && connected && (
+            <CtrlBtn $bg="rgba(255,255,255,0.15)" title="Floating call window" onClick={e => { e.stopPropagation(); handleMiniWindow(); }}>
+              <svg xmlns="http://www.w3.org/2000/svg" height="22px" viewBox="0 0 24 24" width="22px" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="4" width="20" height="16" rx="2" /><rect x="12" y="11" width="7" height="6" rx="1" fill="currentColor" stroke="none" /></svg>
+            </CtrlBtn>
+          )}
           <CtrlBtn $bg="rgba(255,255,255,0.15)" onClick={e => { e.stopPropagation(); setShowSettings(true); }}>
             <FiSettings />
           </CtrlBtn>

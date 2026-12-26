@@ -1,6 +1,9 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { installAudioUnlock } from './utils/audioUnlock';
+
+installAudioUnlock();
 
 const STORAGE_VERSION = '9';
 const storedVersion = localStorage.getItem('echoza-storage-version');

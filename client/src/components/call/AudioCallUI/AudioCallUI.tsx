@@ -3,6 +3,8 @@ import styled, { keyframes, css } from 'styled-components';
 import { Socket } from 'socket.io-client';
 import { FiMic, FiMicOff, FiVolume2, FiX, FiSettings, FiChevronDown } from 'react-icons/fi';
 import { useCall } from '../../../utils/useCall';
+import { isIOS } from '../../../utils/iosCapability';
+import { enableCallAudioSession, startIosWakeLock } from '../../../utils/audioUnlock';
 
 const fadeIn = keyframes`
   from { opacity: 0; }
@@ -331,6 +333,43 @@ export default function AudioCallUI({ contact, onEnd, socket, user, direction, i
     }
   }, [remoteStream]);
 
+  // Keep the call audio element playing when the app goes out of view on iOS.
+  useEffect(() => {
+    if (!isIOS()) return;
+    const keepAudioPlaying = () => {
+      const a = audioRef.current;
+      if (!a) return;
+      enableCallAudioSession();
+      startIosWakeLock();
+      if (remoteStream) {
+        const tracks = remoteStream.getAudioTracks();
+        const cur = a.srcObject as MediaStream | null;
+        if (tracks.length > 0 && (!cur || cur.getAudioTracks()[0] !== tracks[0])) {
+          a.srcObject = new MediaStream(tracks);
+        }
+      }
+      if (a.paused) a.play().catch(() => {});
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') keepAudioPlaying();
+    };
+    const onPause = () => { setTimeout(keepAudioPlaying, 150); };
+    const a = audioRef.current;
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', keepAudioPlaying);
+    window.addEventListener('echoza-call-audio-kick', keepAudioPlaying as EventListener);
+    a?.addEventListener('pause', onPause);
+    a?.addEventListener('ended', onPause);
+    keepAudioPlaying();
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', keepAudioPlaying);
+      window.removeEventListener('echoza-call-audio-kick', keepAudioPlaying as EventListener);
+      a?.removeEventListener('pause', onPause);
+      a?.removeEventListener('ended', onPause);
+    };
+  }, [connected, remoteStream]);
+
   useEffect(() => {
     navigator.mediaDevices.enumerateDevices().then(devices => {
       setAudioInputs(devices.filter(d => d.kind === 'audioinput'));
@@ -359,6 +398,7 @@ export default function AudioCallUI({ contact, onEnd, socket, user, direction, i
   const handleVolumeChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const v = parseFloat(e.target.value);
     setVolume(v);
+    if (audioRef.current) audioRef.current.volume = v;
     setPlaybackVolume(v);
   }, [setPlaybackVolume]);
 
