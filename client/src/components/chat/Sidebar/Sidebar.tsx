@@ -3,7 +3,7 @@ import styled, { keyframes } from 'styled-components';
 import { Avatar, Badge, StatusDot } from '../../common';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useSocket } from '../../../contexts/SocketContext';
-import { FiLogOut, FiSearch, FiMessageSquare, FiPlus, FiUsers, FiX, FiTrash2 } from 'react-icons/fi';
+import { FiSettings, FiSearch, FiMessageSquare, FiPlus, FiUsers, FiX, FiTrash2 } from 'react-icons/fi';
 
 interface Contact {
   id: string;
@@ -30,6 +30,7 @@ interface SidebarProps {
   onDeleteChat: (conversationId: string) => void;
   onSearch: (query: string) => void;
   onAddChat: () => void;
+  onOpenSettings?: () => void;
   showSidebar?: boolean;
   onToggleSidebar?: () => void;
 }
@@ -344,11 +345,12 @@ export default function Sidebar({
   onDeleteChat,
   onSearch,
   onAddChat,
+  onOpenSettings,
   showSidebar,
   onToggleSidebar,
 }: SidebarProps) {
-  const { user, logout } = useAuth();
-  const { onlineUsers, selfOnline } = useSocket();
+  const { user } = useAuth();
+  const { onlineUsers, inCallUsers, selfOnline } = useSocket();
   const [searchQuery, setSearchQuery] = useState('');
 
   
@@ -406,12 +408,12 @@ export default function Sidebar({
             </StatusRow>
           </UserInfo>
           <ActionBtns>
+            <IconBtn onClick={onOpenSettings} title="Settings">
+              <FiSettings />
+            </IconBtn>
             <CloseBtn onClick={onToggleSidebar}>
               <FiX />
             </CloseBtn>
-            <IconBtn onClick={logout} title="Log out">
-              <FiLogOut />
-            </IconBtn>
           </ActionBtns>
         </ProfileSection>
 
@@ -453,6 +455,7 @@ export default function Sidebar({
                     src={conv.contact?.avatar}
                     size={40}
                     online={conv.contact ? onlineUsers.includes(conv.contact.id) : false}
+                    inCall={conv.contact && !conv.isGroup ? inCallUsers.includes(conv.contact.id) : undefined}
                   />
                 )}
                 <ChatInfo>

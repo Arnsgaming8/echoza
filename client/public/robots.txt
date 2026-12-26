@@ -1,0 +1,43 @@
+# Echoza robots.txt
+# Google, Bing, and other search engines: fully allowed (indexing desired).
+# K-12 content-filter crawlers (Securly PageScan, Lightspeed, GoGuardian, etc.):
+# explicitly disallowed. Enforcement is also done at the nginx layer (403).
+
+User-agent: *
+Allow: /
+Disallow: /dashboard
+Disallow: /pair
+Disallow: /api/
+
+# --- Content-filter / monitoring crawlers: not welcome ---
+User-agent: SecurlyBot
+Disallow: /
+
+User-agent: Securly
+Disallow: /
+
+User-agent: LightspeedSystemsCrawler
+Disallow: /
+
+User-agent: GoGuardian
+Disallow: /
+
+User-agent: Bark
+Disallow: /
+
+User-agent: CiscoUmbrella
+Disallow: /
+
+User-agent: Smoothwall
+Disallow: /
+
+User-agent: FortiGuard
+Disallow: /
+
+User-agent: Websense
+Disallow: /
+
+User-agent: NetSweeper
+Disallow: /
+
+Sitemap: https://echozachat.com/sitemap.xml

@@ -298,7 +298,7 @@ export default function PairingHost({ onClose }: PairingHostProps) {
       margin: 2,
       errorCorrectionLevel: 'M',
       color: { dark: '#000000', light: '#FFFFFF' },
-    }).catch((err) => console.error('[PairingHost] QR render error:', err));
+    }).catch(() => {});
   }, [session?.pairingUrl]);
 
   useEffect(() => {

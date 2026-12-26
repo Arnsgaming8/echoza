@@ -2,25 +2,21 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-route
 import { ThemeProvider } from './contexts/ThemeContext';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { SocketProvider } from './contexts/SocketContext';
-import Landing from './pages/Landing';
-import Signup from './pages/Signup';
-import Login from './pages/Login';
-import Dashboard from './pages/Dashboard';
-import Pair from './pages/Pair';
 import LoadingScreen from './components/LoadingScreen';
 import DbPausedOverlay from './components/DbPausedOverlay';
-import { ReactNode, useState, useEffect } from 'react';
+import { ReactNode, useState, useEffect, lazy, Suspense } from 'react';
+
+const Landing = lazy(() => import('./pages/Landing'));
+const Signup = lazy(() => import('./pages/Signup'));
+const Login = lazy(() => import('./pages/Login'));
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const Pair = lazy(() => import('./pages/Pair'));
+const NotFound = lazy(() => import('./pages/NotFound'));
 
 function ProtectedRoute({ children }: { children: ReactNode }) {
   const { isAuthenticated } = useAuth();
   const location = useLocation();
   if (!isAuthenticated) {
-    
-    
-    
-    
-    
-    
     const next = encodeURIComponent(location.pathname + location.search);
     return <Navigate to={`/login?next=${next}`} replace />;
   }
@@ -70,14 +66,16 @@ function AppContent() {
       {!authLoading && (
         <SocketProvider key={authGeneration}>
           <DbPausedOverlay>
-            <Routes>
-            <Route path="/" element={<PublicRoute><Landing /></PublicRoute>} />
-            <Route path="/signup" element={<PublicRoute><Signup /></PublicRoute>} />
-            <Route path="/login" element={<PublicRoute><Login /></PublicRoute>} />
-            <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
-            <Route path="/pair" element={<Pair />} />
-            <Route path="*" element={<Navigate to={isAuthenticated ? '/dashboard' : '/'} replace />} />
-            </Routes>
+            <Suspense fallback={<LoadingScreen visible />}>
+              <Routes>
+                <Route path="/" element={<PublicRoute><Landing /></PublicRoute>} />
+                <Route path="/signup" element={<PublicRoute><Signup /></PublicRoute>} />
+                <Route path="/login" element={<PublicRoute><Login /></PublicRoute>} />
+                <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
+                <Route path="/pair" element={<Pair />} />
+                <Route path="*" element={<NotFound />} />
+              </Routes>
+            </Suspense>
           </DbPausedOverlay>
         </SocketProvider>
       )}

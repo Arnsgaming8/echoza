@@ -6,7 +6,7 @@ import { apiUrl } from './api';
 let cachedIceConfig: { config: RTCConfiguration; ts: number } | null = null;
 const ICE_CACHE_TTL = 5 * 60 * 1000;
 
-async function getIceConfig(): Promise<RTCConfiguration> {
+export async function getIceConfig(): Promise<RTCConfiguration> {
   if (cachedIceConfig && Date.now() - cachedIceConfig.ts < ICE_CACHE_TTL) {
     return cachedIceConfig.config;
   }
@@ -18,7 +18,12 @@ async function getIceConfig(): Promise<RTCConfiguration> {
       });
       const data = await res.json();
       if (data?.iceServers && Array.isArray(data.iceServers) && data.iceServers.length > 0) {
-        const config: RTCConfiguration = { iceServers: data.iceServers };
+        const config: RTCConfiguration = {
+          iceServers: data.iceServers,
+          bundlePolicy: 'max-bundle',
+          rtcpMuxPolicy: 'require',
+          iceCandidatePoolSize: 2,
+        };
         cachedIceConfig = { config, ts: Date.now() };
         return config;
       }
@@ -34,11 +39,12 @@ interface UseCallOptions {
   user: { id: string; username: string } | null;
   direction: 'outgoing' | 'incoming';
   initialSdp?: string;
+  initialCandidates?: RTCIceCandidateInit[];
   type: 'audio' | 'video';
   onEnd: () => void;
 }
 
-export function useCall({ socket, contact, user, direction, initialSdp, type, onEnd }: UseCallOptions) {
+export function useCall({ socket, contact, user, direction, initialSdp, initialCandidates, type, onEnd }: UseCallOptions) {
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [isMuted, setIsMuted] = useState(false);
@@ -133,8 +139,7 @@ export function useCall({ socket, contact, user, direction, initialSdp, type, on
       stream.addTrack(newTrack);
       setIsCameraOn(true);
     }).catch((err) => {
-      console.warn('[useCall] flipCamera failed:', err);
-      setCallError('Unable to flip camera — device may have only one camera');
+        setCallError('Unable to flip camera — device may have only one camera');
       setCallStatus('failed');
       setTimeout(() => {
         setCallError(null);
@@ -234,7 +239,6 @@ export function useCall({ socket, contact, user, direction, initialSdp, type, on
 
     setCallStatus('failed');
     setCallError(reason);
-    console.warn('[useCall] setup failed:', err);
 
     if (socket && contact) {
       socket.emit('call:end', { receiverId: contact.id });
@@ -285,6 +289,12 @@ export function useCall({ socket, contact, user, direction, initialSdp, type, on
       const pc = new RTCPeerConnection(iceConfig);
       pcRef.current = pc;
       let cleanupStream: MediaStream | null = null;
+      if (direction === 'incoming' && Array.isArray(initialCandidates)) {
+        pendingIceCandidatesRef.current = [];
+        for (const candidate of initialCandidates) {
+          try { pendingIceCandidatesRef.current.push(new RTCIceCandidate(candidate)); } catch {}
+        }
+      }
 
       function isPcAlive(): boolean {
         return pcRef.current === pc && pcRef.current !== null;
@@ -316,7 +326,6 @@ export function useCall({ socket, contact, user, direction, initialSdp, type, on
           if (!wantVideo && type === 'video') {
             
             
-            console.warn('[useCall] camera unavailable, proceeding audio-only');
           }
           return;
         } catch (err: any) {
@@ -348,9 +357,6 @@ export function useCall({ socket, contact, user, direction, initialSdp, type, on
       };
 
       pc.onicecandidateerror = (e: any) => {
-        if (e && e.errorCode) {
-          console.warn('[useCall] ICE candidate error: code=' + e.errorCode + ' text=' + (e.errorText || '') + ' url=' + (e.url || 'none'));
-        }
       };
 
       const handleTrack = (e: RTCTrackEvent) => {
@@ -466,7 +472,6 @@ export function useCall({ socket, contact, user, direction, initialSdp, type, on
           });
         }).catch(err => {
           if (!isPcAlive()) return;
-          console.warn('Outgoing call setup failed:', err);
           if (!missedRef.current) failCall(err);
         });
 
@@ -499,7 +504,7 @@ export function useCall({ socket, contact, user, direction, initialSdp, type, on
             .then(() => {
               flushPendingIceCandidatesRef.current?.();
             })
-            .catch((err: any) => console.warn('[useCall] setRemoteDescription error:', err?.message || err));
+            .catch(() => {});
         };
         socket.on('call:answer', onAnswer);
 
