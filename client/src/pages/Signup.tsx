@@ -199,7 +199,7 @@ export default function Signup() {
   return (
     <Wrapper>
       <Card>
-        <LogoImg src="/vite.svg" alt="Echoza" />
+        <LogoImg src="/echoza-logo.svg" alt="Echoza" />
         <Title>Create Account</Title>
         <Subtitle>Join Echoza and start connecting</Subtitle>
         <InactivityNotice>

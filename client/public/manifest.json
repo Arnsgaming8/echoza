@@ -1,40 +1,46 @@
 {
-  "name": "Echoza",
+  "name": "Echoza | Free Calling & Texting App",
   "short_name": "Echoza",
-  "description": "Text. Talk. Connect.",
+  "description": "Free calling and texting site. Send text messages, make voice calls, and start video calls with anyone who has an internet connection with no phone number needed.",
   "id": "/",
   "start_url": "/dashboard",
   "scope": "/",
   "display": "standalone",
   "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
-  "background_color": "#0F1A2F",
-  "theme_color": "#3A7BFF",
+  "background_color": "#F3ECDC",
+  "theme_color": "#B3341C",
   "categories": ["social", "communication"],
   "prefer_related_applications": false,
   "icons": [
     {
-      "src": "/vite.svg",
+      "src": "/echoza-logo.svg",
       "sizes": "192x192",
       "type": "image/svg+xml",
       "purpose": "any"
     },
     {
-      "src": "/vite.svg",
+      "src": "/echoza-logo.svg",
       "sizes": "512x512",
       "type": "image/svg+xml",
       "purpose": "any"
     },
     {
-      "src": "/icon-192.png",
+      "src": "/icon-192-v2.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-512.png",
+      "src": "/icon-512-v2.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

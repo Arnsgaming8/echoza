@@ -327,7 +327,7 @@ export default function Dashboard() {
   callContactRef.current = callContact;
 
   const notify = useCallback((title: string, body: string, tag?: string, data?: any) => {
-    const opts = { body, icon: '/icon-192.png', tag, data: data || {} };
+    const opts = { body, icon: '/icon-192-v2.png', tag, data: data || {} };
     
     if (navigator.serviceWorker.controller) {
       navigator.serviceWorker.controller.postMessage({ type: 'show-notification', title, ...opts });
@@ -1282,7 +1282,7 @@ export default function Dashboard() {
     <Wrapper>
       {!conversationsLoaded && (
         <LoadingOverlay>
-          <LoadingLogo src="/vite.svg" alt="Echoza" />
+          <LoadingLogo src="/echoza-logo.svg" alt="Echoza" />
           <LoadingSpinner />
           <LoadingText>Loading conversations...</LoadingText>
         </LoadingOverlay>

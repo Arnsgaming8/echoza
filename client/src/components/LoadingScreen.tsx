@@ -62,7 +62,7 @@ interface LoadingScreenProps {
 export default function LoadingScreen({ visible }: LoadingScreenProps) {
   return (
     <Wrapper $hiding={!visible}>
-      <LogoImg src="/vite.svg" alt="Echoza" />
+      <LogoImg src="/echoza-logo.svg" alt="Echoza" />
       <LogoText>Echoza</LogoText>
       <Text>Loading...</Text>
     </Wrapper>
