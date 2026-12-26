@@ -49,6 +49,7 @@ export function useCall({ socket, contact, user, direction, initialSdp, initialC
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [isMuted, setIsMuted] = useState(false);
   const [isCameraOn, setIsCameraOn] = useState(true);
+  const [isScreenSharing, setIsScreenSharing] = useState(false);
   const [connected, setConnected] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [callStatus, setCallStatus] = useState<'ringing' | 'missed' | 'declined' | 'connected' | 'failed'>('ringing');
@@ -67,6 +68,11 @@ export function useCall({ socket, contact, user, direction, initialSdp, initialC
   const endTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
   const missedRef = useRef(false);
+  const screenStreamRef = useRef<MediaStream | null>(null);
+  const screenTrackRef = useRef<MediaStreamTrack | null>(null);
+  const cameraTrackRef = useRef<MediaStreamTrack | null>(null);
+  const isCameraOnRef = useRef(true);
+  isCameraOnRef.current = isCameraOn;
   
   
   
@@ -201,6 +207,11 @@ export function useCall({ socket, contact, user, direction, initialSdp, initialC
     const pc = pcRef.current;
     if (pc) { pc.close(); pcRef.current = null; }
     localStreamRef.current?.getTracks().forEach(t => t.stop());
+    const screenStream = screenStreamRef.current;
+    screenStreamRef.current = null;
+    screenTrackRef.current = null;
+    cameraTrackRef.current = null;
+    screenStream?.getTracks().forEach(t => t.stop());
     if (socket && contact) {
       socket.emit('call:end', { receiverId: contact.id });
     }
@@ -616,6 +627,11 @@ export function useCall({ socket, contact, user, direction, initialSdp, initialC
       if (pc) { pc.close(); pcRef.current = null; }
       const cleanup = localStreamRef.current;
       if (cleanup) cleanup.getTracks().forEach(t => t.stop());
+      const cleanupScreen = screenStreamRef.current;
+      screenStreamRef.current = null;
+      screenTrackRef.current = null;
+      cameraTrackRef.current = null;
+      if (cleanupScreen) cleanupScreen.getTracks().forEach(t => t.stop());
       playbackCtxRef.current?.close();
       playbackCtxRef.current = null;
       playbackGainRef.current = null;
@@ -625,6 +641,104 @@ export function useCall({ socket, contact, user, direction, initialSdp, initialC
       flushPendingIceCandidatesRef.current = null;
     };
   }, []);
+
+  const stopScreenShare = useCallback(async () => {
+    const pc = pcRef.current;
+    const screenStream = screenStreamRef.current;
+    const screenTrack = screenTrackRef.current;
+    let cameraTrack = cameraTrackRef.current;
+    screenStreamRef.current = null;
+    screenTrackRef.current = null;
+    cameraTrackRef.current = null;
+    if (screenTrack) {
+      try { screenTrack.onended = null; } catch {}
+      try { screenTrack.stop(); } catch {}
+    }
+    screenStream?.getTracks().forEach(t => { try { t.stop(); } catch {} });
+    if (pc) {
+      const sender = pc.getSenders().find(s => s.track === screenTrack) || pc.getSenders().find(s => s.track?.kind === 'video');
+      if (!cameraTrack || cameraTrack.readyState !== 'live') {
+        if (screenTrack) {
+          try {
+            const camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+            cameraTrack = camStream.getVideoTracks()[0] || null;
+            const local = localStreamRef.current;
+            if (cameraTrack) {
+              cameraTrack.enabled = isCameraOnRef.current;
+              if (local && !local.getTracks().includes(cameraTrack)) local.addTrack(cameraTrack);
+            }
+          } catch {
+            cameraTrack = null;
+          }
+        }
+      } else {
+        cameraTrack.enabled = isCameraOnRef.current;
+      }
+      if (sender) {
+        await sender.replaceTrack(cameraTrack || null).catch(() => {});
+      } else if (cameraTrack) {
+        const local = localStreamRef.current || new MediaStream([cameraTrack]);
+        pc.addTrack(cameraTrack, local);
+      }
+    }
+    const local = localStreamRef.current;
+    setLocalStream(local ? new MediaStream(local.getTracks()) : null);
+    setIsScreenSharing(false);
+  }, []);
+
+  const toggleScreenShare = useCallback(async () => {
+    if (screenTrackRef.current) {
+      await stopScreenShare();
+      return;
+    }
+    const pc = pcRef.current;
+    if (!pc) return;
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      setCallError('Screen sharing is not supported on this device');
+      setTimeout(() => setCallError(null), 3000);
+      return;
+    }
+    try {
+      const display = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 24, max: 30 } },
+        audio: false,
+      });
+      const track = display.getVideoTracks()[0];
+      if (!track) {
+        display.getTracks().forEach(t => t.stop());
+        return;
+      }
+      if (pcRef.current !== pc) {
+        display.getTracks().forEach(t => t.stop());
+        return;
+      }
+      const local = localStreamRef.current;
+      cameraTrackRef.current = local?.getVideoTracks()[0] || null;
+      const sender = pc.getSenders().find(s => s.track?.kind === 'video');
+      if (sender) {
+        await sender.replaceTrack(track);
+      } else {
+        pc.addTrack(track, display);
+        try {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          if (socket && contact) {
+            socket.emit('call:renegotiate', { receiverId: contact.id, sdp: pc.localDescription?.sdp || '' });
+          }
+        } catch {}
+      }
+      screenStreamRef.current = display;
+      screenTrackRef.current = track;
+      track.onended = () => { void stopScreenShare(); };
+      const audioTracks = local ? local.getAudioTracks() : [];
+      setLocalStream(new MediaStream([...audioTracks, track]));
+      setIsScreenSharing(true);
+    } catch (err: any) {
+      const name = err?.name || '';
+      setCallError(name === 'NotAllowedError' ? 'Screen share permission denied' : 'Unable to start screen share');
+      setTimeout(() => setCallError(null), 3000);
+    }
+  }, [socket, contact, stopScreenShare]);
 
   const switchAudioDevice = useCallback(async (deviceId: string) => {
     const pc = pcRef.current;
@@ -685,6 +799,8 @@ export function useCall({ socket, contact, user, direction, initialSdp, initialC
     remoteStream,
     isMuted,
     isCameraOn,
+    cameraToggleKey: isCameraOn ? 1 : 0,
+    isScreenSharing,
     audioLevel,
     connected,
     callStatus,
@@ -693,6 +809,7 @@ export function useCall({ socket, contact, user, direction, initialSdp, initialC
     receiverReachable,
     toggleMute,
     toggleCamera,
+    toggleScreenShare,
     flipCamera,
     switchAudioDevice,
     resumePlayback,
