@@ -442,7 +442,7 @@ export default function PermissionOnboarding() {
         ) : (
           <>
             <Header>
-              <Logo src="/vite.svg" alt="Echoza" />
+              <Logo src="/echoza-logo.svg" alt="Echoza" />
               <Title>Enable features</Title>
               <Subtitle>
                 Grant permissions to get the most out of Echoza — messages, calls, and notifications.

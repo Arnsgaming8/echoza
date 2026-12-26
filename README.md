@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="client/public/icon-192.png" width="96" height="96" alt="Echoza logo" />
+  <img src="client/public/icon-192-v2.png" width="96" height="96" alt="Echoza logo" />
 </p>
 
 <h1 align="center">Echoza</h1>

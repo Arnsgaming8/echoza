@@ -1,11 +1,11 @@
 const CACHE = 'echoza-v2';
-const STATIC_ASSETS = ['/vite.svg'];
+const STATIC_ASSETS = ['/echoza-logo.svg'];
 let HEARTBEAT_TOKEN = '';
 let HEARTBEAT_INTERVAL = null;
 
 // Use a real hosted PNG — SVG icons (incl. data: URIs) are silently dropped by
 // Firefox's native OS notification center, so notifications never appear.
-const NOTIF_ICON = '/icon-192.png';
+const NOTIF_ICON = '/icon-192-v2.png';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

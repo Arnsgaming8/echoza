@@ -65,7 +65,7 @@ export default function DbPausedOverlay({ children }: { children: React.ReactNod
           notified = true;
           new Notification('Echoza — Database Paused', {
             body: 'Please contact the Developer: 319-359-5613',
-            icon: '/icon-192.png',
+            icon: '/icon-192-v2.png',
           });
         }
       } catch {
@@ -85,7 +85,7 @@ export default function DbPausedOverlay({ children }: { children: React.ReactNod
   if (paused) {
     return (
       <Overlay>
-        <Logo src="/vite.svg" alt="Echoza" />
+        <Logo src="/echoza-logo.svg" alt="Echoza" />
         <Message>
           Database is paused.
           <br />

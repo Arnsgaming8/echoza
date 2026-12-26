@@ -336,7 +336,7 @@ export default function Login() {
   return (
     <Wrapper>
       <Card>
-        <LogoImg src="/vite.svg" alt="Echoza" />
+        <LogoImg src="/echoza-logo.svg" alt="Echoza" />
         <Title>Welcome Back</Title>
         <Subtitle>Enter Echoza and continue chatting</Subtitle>
         <Form onSubmit={handleSubmit}>

@@ -219,7 +219,7 @@ export default function TopBar({ conversation, onAudioCall, onVideoCall, onToggl
           <FiMenu />
         </Hamburger>
         <LogoWrapper>
-          <LogoImg src="/vite.svg" alt="Echoza" />
+          <LogoImg src="/echoza-logo.svg" alt="Echoza" />
           <Logo>Echoza</Logo>
         </LogoWrapper>
         {conversation && (

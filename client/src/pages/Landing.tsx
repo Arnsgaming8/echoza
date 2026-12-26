@@ -282,7 +282,7 @@ export default function Landing() {
             <Footer>© 2026 Arnav Jugessur · All Rights Reserved Echoza</Footer>
           </TextSection>
           <Illustration>
-            <HeroLogo src="/vite.svg" alt="Echoza" />
+            <HeroLogo src="/echoza-logo.svg" alt="Echoza" />
           </Illustration>
         </Content>
         {showArrow && (
