@@ -3,7 +3,7 @@ import styled, { keyframes } from 'styled-components';
 import { Avatar, Badge, StatusDot } from '../../common';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useSocket } from '../../../contexts/SocketContext';
-import { FiLogOut, FiSearch, FiMessageSquare, FiEdit3, FiPlus, FiUsers, FiX, FiTrash2 } from 'react-icons/fi';
+import { FiLogOut, FiSearch, FiMessageSquare, FiPlus, FiUsers, FiX, FiTrash2 } from 'react-icons/fi';
 
 interface Contact {
   id: string;
@@ -30,7 +30,6 @@ interface SidebarProps {
   onDeleteChat: (conversationId: string) => void;
   onSearch: (query: string) => void;
   onAddChat: () => void;
-  onEditProfile: () => void;
   showSidebar?: boolean;
   onToggleSidebar?: () => void;
 }
@@ -345,7 +344,6 @@ export default function Sidebar({
   onDeleteChat,
   onSearch,
   onAddChat,
-  onEditProfile,
   showSidebar,
   onToggleSidebar,
 }: SidebarProps) {
@@ -411,9 +409,6 @@ export default function Sidebar({
             <CloseBtn onClick={onToggleSidebar}>
               <FiX />
             </CloseBtn>
-            <IconBtn onClick={onEditProfile} title="Edit profile">
-              <FiEdit3 />
-            </IconBtn>
             <IconBtn onClick={logout} title="Log out">
               <FiLogOut />
             </IconBtn>

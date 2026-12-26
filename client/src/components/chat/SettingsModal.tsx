@@ -1,8 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import styled, { keyframes } from 'styled-components';
-import { Avatar, Button, PasswordInput } from '../common';
-import { FiX, FiAlertTriangle, FiTrash2, FiBell, FiBellOff, FiSmartphone } from 'react-icons/fi';
+import { Avatar, Button, Input, PasswordInput } from '../common';
+import { FiX, FiAlertTriangle, FiTrash2, FiBell, FiBellOff, FiSmartphone, FiCamera, FiCheck } from 'react-icons/fi';
 import { useAuth } from '../../contexts/AuthContext';
+import { useSocket } from '../../contexts/SocketContext';
 import { apiUrl } from '../../utils/api';
 import { isIOS, isIOSStandalone, canIOSReceivePush } from '../../utils/iosCapability';
 import PairingHost from '../pair/PairingHost';
@@ -154,29 +155,203 @@ const Footer = styled.div`
   border-top: 1px solid ${({ theme }) => theme.colors.border};
 `;
 
-const ProfileRow = styled.div`
+const ProfileAvatarSection = styled.div`
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: ${({ theme }) => theme.spacing.md};
   margin-bottom: ${({ theme }) => theme.spacing.lg};
-  padding-bottom: ${({ theme }) => theme.spacing.lg};
-  border-bottom: 1px solid ${({ theme }) => theme.colors.border};
 `;
 
-const ProfileInfo = styled.div`
-  flex: 1;
-  min-width: 0;
-`;
-
-const ProfileName = styled.div`
-  font-size: ${({ theme }) => theme.font.size.md};
-  font-weight: ${({ theme }) => theme.font.weight.semibold};
+const ChangePhotoBtn = styled.button`
+  margin-top: ${({ theme }) => theme.spacing.sm};
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: ${({ theme }) => theme.radius.pill};
+  border: 1px solid ${({ theme }) => theme.colors.border};
+  background: ${({ theme }) => theme.colors.bg.input};
   color: ${({ theme }) => theme.colors.text.primary};
+  font-size: ${({ theme }) => theme.font.size.sm};
+  font-weight: ${({ theme }) => theme.font.weight.semibold};
+  transition: background 0.15s ease;
+
+  &:hover {
+    background: ${({ theme }) => theme.colors.bg.hover};
+  }
 `;
 
-const ProfileLabel = styled.div`
-  font-size: ${({ theme }) => theme.font.size.xs};
-  color: ${({ theme }) => theme.colors.text.secondary};
+const HiddenInput = styled.input`
+  display: none;
+`;
+
+const ProfileForm = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: ${({ theme }) => theme.spacing.md};
+`;
+
+const ProfileSuccess = styled.div`
+  background: rgba(34, 197, 94, 0.12);
+  color: #22C55E;
+  padding: 10px 14px;
+  border-radius: ${({ theme }) => theme.radius.sm};
+  font-size: ${({ theme }) => theme.font.size.sm};
+  text-align: center;
+`;
+
+const CROP_SIZE = 280;
+
+const CropOverlay = styled.div`
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  background: rgba(0, 0, 0, 0.85);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  animation: fadeIn 0.2s ease;
+`;
+
+const CropHint = styled.p`
+  position: relative;
+  z-index: 1;
+  color: white;
+  font-size: 16px;
+  font-weight: 600;
+  margin-bottom: 20px;
+  text-align: center;
+`;
+
+const CropStage = styled.div`
+  width: ${CROP_SIZE}px;
+  height: ${CROP_SIZE}px;
+  position: relative;
+  border-radius: 50%;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.55);
+
+  &:active {
+    cursor: grabbing;
+  }
+`;
+
+const CropImage = styled.img<{ $x: number; $y: number; $dw: number; $dh: number }>`
+  position: absolute;
+  left: ${({ $x }) => $x}px;
+  top: ${({ $y }) => $y}px;
+  width: ${({ $dw }) => $dw}px;
+  height: ${({ $dh }) => $dh}px;
+  max-width: none;
+  max-height: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+`;
+
+const CropGrid = styled.div`
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+
+  &::before, &::after {
+    content: '';
+    position: absolute;
+    background: rgba(255, 255, 255, 0.3);
+  }
+
+  &::before {
+    left: 50%;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    transform: translateX(-0.5px);
+  }
+
+  &::after {
+    top: 50%;
+    left: 0;
+    right: 0;
+    height: 1px;
+    transform: translateY(-0.5px);
+  }
+`;
+
+const CropRing = styled.div`
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.7);
+  pointer-events: none;
+`;
+
+const CropRange = styled.input`
+  width: ${CROP_SIZE}px;
+  max-width: 90vw;
+  margin-top: 18px;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 2px;
+  position: relative;
+  z-index: 1;
+  background: rgba(255, 255, 255, 0.3);
+  outline: none;
+
+  &::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: white;
+    cursor: pointer;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  }
+
+  &::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: white;
+    cursor: pointer;
+    border: none;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  }
+`;
+
+const CropLabel = styled.p`
+  position: relative;
+  z-index: 1;
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  margin-top: 20px;
+  margin-bottom: 8px;
+  text-align: center;
+`;
+
+const CropCanvas = styled.canvas`
+  position: relative;
+  z-index: 1;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.25);
+  flex-shrink: 0;
+`;
+
+const CropActions = styled.div`
+  position: relative;
+  z-index: 1;
+  display: flex;
+  gap: 20px;
+  margin-top: 24px;
 `;
 
 const NotifRow = styled.div`
@@ -245,6 +420,285 @@ const InstallHint = styled.div`
   margin-bottom: 8px;
   line-height: 1.4;
 `;
+
+const LOCKED_USERNAMES = ['Arnav_Echoza', 'Adi'];
+const EMAIL_REGEX = /^[A-Za-z0-9!#$%&'*+\/=?^_`{|}~.-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
+
+function validateEmailInput(value: string): string {
+  const email = value.trim();
+  if (!email) return '';
+  if (email.length > 254 || /\s/.test(email) || email.includes('..') || !EMAIL_REGEX.test(email)) {
+    return 'Enter a valid email address';
+  }
+  return '';
+}
+
+function ProfileSettings() {
+  const { user, updateUser } = useAuth();
+  const { socket } = useSocket();
+  const [username, setUsername] = useState(user?.username || '');
+  const [email, setEmail] = useState(user?.email || '');
+  const [avatar, setAvatar] = useState(user?.avatar || '');
+  const [usernameError, setUsernameError] = useState('');
+  const [emailError, setEmailError] = useState('');
+  const [profileError, setProfileError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [success, setSuccess] = useState(false);
+
+  const [cropSrc, setCropSrc] = useState<string | null>(null);
+  const [imgX, setImgX] = useState(0);
+  const [imgY, setImgY] = useState(0);
+  const [zoom, setZoom] = useState(1);
+  const [minZoom, setMinZoom] = useState(1);
+  const [dragging, setDragging] = useState(false);
+  const dragRef = useRef({ startX: 0, startY: 0, imgX: 0, imgY: 0 });
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const usernameLocked = LOCKED_USERNAMES.includes(user?.username || '');
+
+  useEffect(() => {
+    const token = localStorage.getItem('echoza-token');
+    if (!token) return;
+    let cancelled = false;
+    fetch(apiUrl('/api/users/me'), { headers: { Authorization: `Bearer ${token}` } })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (!cancelled && data?.email !== undefined) {
+          setEmail(data.email || '');
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!cropSrc || !imgRef.current || !canvasRef.current) return;
+    const img = imgRef.current;
+    const stageSize = CROP_SIZE;
+    const iw = img.naturalWidth;
+    const ih = img.naturalHeight;
+    const cropSize = stageSize / zoom;
+    const sx = Math.max(0, Math.min(-imgX / zoom, iw - cropSize));
+    const sy = Math.max(0, Math.min(-imgY / zoom, ih - cropSize));
+    const canvas = canvasRef.current;
+    canvas.width = 72;
+    canvas.height = 72;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, 72, 72);
+    ctx.drawImage(img, sx, sy, cropSize, cropSize, 0, 0, 72, 72);
+  }, [cropSrc, imgX, imgY, zoom]);
+
+  const handleUsernameChange = (val: string) => {
+    setUsername(val);
+    setSuccess(false);
+    setProfileError('');
+    if (val && !/^[a-zA-Z0-9_]{3,20}$/.test(val)) {
+      setUsernameError('3-20 characters (letters, numbers, underscores, no spaces)');
+    } else {
+      setUsernameError('');
+    }
+  };
+
+  const handleEmailChange = (val: string) => {
+    setEmail(val);
+    setSuccess(false);
+    setProfileError('');
+    setEmailError(validateEmailInput(val));
+  };
+
+  const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result;
+      const img = new Image();
+      img.onload = () => {
+        imgRef.current = img;
+        const fit = Math.max(CROP_SIZE / img.naturalWidth, CROP_SIZE / img.naturalHeight);
+        const initialZoom = fit * 1.1;
+        setMinZoom(fit);
+        setZoom(initialZoom);
+        setImgX((img.naturalWidth * initialZoom - CROP_SIZE) / -2);
+        setImgY((img.naturalHeight * initialZoom - CROP_SIZE) / -2);
+        setCropSrc(typeof result === 'string' ? result : null);
+        setSuccess(false);
+        setProfileError('');
+      };
+      img.src = result as string;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragging(true);
+    dragRef.current = { startX: e.clientX, startY: e.clientY, imgX, imgY };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragging) return;
+    setImgX(dragRef.current.imgX + e.clientX - dragRef.current.startX);
+    setImgY(dragRef.current.imgY + e.clientY - dragRef.current.startY);
+  };
+
+  const handlePointerUp = () => {
+    setDragging(false);
+  };
+
+  const handleZoomChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const nextZoom = parseFloat(e.target.value);
+    const img = imgRef.current;
+    if (!img) return;
+    const oldWidth = img.naturalWidth * zoom;
+    const oldHeight = img.naturalHeight * zoom;
+    const centerX = CROP_SIZE / 2 - imgX;
+    const centerY = CROP_SIZE / 2 - imgY;
+    const relX = centerX / oldWidth;
+    const relY = centerY / oldHeight;
+    setZoom(nextZoom);
+    setImgX(CROP_SIZE / 2 - relX * img.naturalWidth * nextZoom);
+    setImgY(CROP_SIZE / 2 - relY * img.naturalHeight * nextZoom);
+  };
+
+  const cancelCrop = () => {
+    setCropSrc(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const applyCrop = () => {
+    const img = imgRef.current;
+    if (!cropSrc || !img) return;
+    const cropSize = CROP_SIZE / zoom;
+    const sx = Math.max(0, Math.min(-imgX / zoom, img.naturalWidth - cropSize));
+    const sy = Math.max(0, Math.min(-imgY / zoom, img.naturalHeight - cropSize));
+    const canvas = document.createElement('canvas');
+    canvas.width = 240;
+    canvas.height = 240;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(img, sx, sy, cropSize, cropSize, 0, 0, 240, 240);
+    setAvatar(canvas.toDataURL('image/jpeg', 0.8));
+    setCropSrc(null);
+    setSuccess(false);
+    setProfileError('');
+  };
+
+  const handleSave = () => {
+    const cleanUsername = username.trim();
+    const cleanEmail = email.trim();
+    const emailValidation = validateEmailInput(cleanEmail);
+    if (emailValidation) {
+      setEmailError(emailValidation);
+      return;
+    }
+    if (!socket || saving || usernameError || emailError || !cleanUsername) return;
+    setSaving(true);
+    setSuccess(false);
+    setProfileError('');
+    socket.emit('profile:update', { username: cleanUsername, avatar, email: cleanEmail });
+    socket.once('profile:updateResult', (result: { success?: boolean; error?: string; username?: string }) => {
+      setSaving(false);
+      if (result.error) {
+        setProfileError(result.error);
+        return;
+      }
+      const savedUsername = result.username || cleanUsername;
+      setUsername(savedUsername);
+      updateUser({ username: savedUsername, avatar });
+      setSuccess(true);
+      window.setTimeout(() => setSuccess(false), 3000);
+    });
+  };
+
+  return (
+    <>
+      <Section>
+        <SectionTitle>Profile</SectionTitle>
+        <SectionDesc>Change your profile icon, username, or email.</SectionDesc>
+
+        <ProfileAvatarSection>
+          <Avatar username={username} src={avatar} size={72} />
+          <ChangePhotoBtn type="button" onClick={() => fileInputRef.current?.click()}>
+            <FiCamera /> Change photo
+          </ChangePhotoBtn>
+        </ProfileAvatarSection>
+
+        <HiddenInput ref={fileInputRef} type="file" accept="image/*" onChange={handlePhotoChange} />
+
+        <ProfileForm>
+          {success && <ProfileSuccess>Profile updated!</ProfileSuccess>}
+          {profileError && <ErrorMsg>{profileError}</ErrorMsg>}
+          <Input
+            label="Username"
+            placeholder="3-20 chars, no spaces"
+            value={username}
+            onChange={handleUsernameChange}
+            error={usernameError}
+            disabled={usernameLocked}
+          />
+          <Input
+            label="Email (for password recovery)"
+            type="email"
+            placeholder="you@example.com"
+            value={email}
+            onChange={handleEmailChange}
+            error={emailError}
+          />
+          <Button
+            onClick={handleSave}
+            disabled={!socket || saving || !!usernameError || !!emailError || !username.trim()}
+            fullWidth
+          >
+            {saving ? 'Saving...' : 'Save profile'}
+          </Button>
+        </ProfileForm>
+      </Section>
+
+      {cropSrc && (
+        <CropOverlay onClick={e => e.stopPropagation()}>
+          <CropHint>Drag to position your photo</CropHint>
+          <CropStage
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerLeave={handlePointerUp}
+          >
+            <CropImage
+              src={cropSrc}
+              alt=""
+              $x={imgX}
+              $y={imgY}
+              $dw={(imgRef.current?.naturalWidth || CROP_SIZE) * zoom}
+              $dh={(imgRef.current?.naturalHeight || CROP_SIZE) * zoom}
+            />
+            <CropGrid />
+            <CropRing />
+          </CropStage>
+          <CropRange
+            type="range"
+            aria-label="Zoom photo"
+            min={minZoom}
+            max={minZoom * 2.5}
+            step={(minZoom * 1.5) / 100}
+            value={zoom}
+            onChange={handleZoomChange}
+          />
+          <CropLabel>Preview</CropLabel>
+          <CropCanvas ref={canvasRef} />
+          <CropActions>
+            <Button variant="secondary" onClick={cancelCrop}>Cancel</Button>
+            <Button onClick={applyCrop}><FiCheck style={{ marginRight: 4 }} /> Apply</Button>
+          </CropActions>
+        </CropOverlay>
+      )}
+    </>
+  );
+}
 
 export default function SettingsModal({ onClose }: SettingsModalProps) {
   const { user } = useAuth();
@@ -419,13 +873,7 @@ export default function SettingsModal({ onClose }: SettingsModalProps) {
         </Header>
 
         <Body>
-          <ProfileRow>
-            <Avatar username={user?.username} src={user?.avatar} size={48} />
-            <ProfileInfo>
-              <ProfileName>{user?.username || 'User'}</ProfileName>
-              <ProfileLabel>Your account</ProfileLabel>
-            </ProfileInfo>
-          </ProfileRow>
+          <ProfileSettings />
 
           <Section>
             <SectionTitle>Notifications</SectionTitle>

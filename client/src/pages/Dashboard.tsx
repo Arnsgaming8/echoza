@@ -9,7 +9,6 @@ import AudioCallUI from '../components/call/AudioCallUI/AudioCallUI';
 import VideoCallUI from '../components/call/VideoCallUI/VideoCallUI';
 import IncomingCall from '../components/call/IncomingCall/IncomingCall';
 import ConversationModal from '../components/chat/ConversationModal';
-import ProfileEditModal from '../components/chat/ProfileEditModal';
 import SettingsModal from '../components/chat/SettingsModal';
 import PwaGuide from '../components/onboarding/PwaGuide';
 import InstallBanner from '../components/onboarding/InstallBanner';
@@ -288,7 +287,6 @@ export default function Dashboard() {
     sdp: string;
   } | null>(null);
   const [showNewChat, setShowNewChat] = useState(false);
-  const [showProfileEdit, setShowProfileEdit] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showSidebar, setShowSidebar] = useState(false);
   const [showInactivityBanner, setShowInactivityBanner] = useState(() => {
@@ -1199,12 +1197,6 @@ export default function Dashboard() {
     socket?.emit('conversations:list');
   };
 
-  const handleProfileUpdate = (newUsername: string, newAvatar: string) => {
-    if (user) {
-      updateUser({ username: newUsername, avatar: newAvatar });
-    }
-  };
-
   const handleAudioCall = () => {
     if (!activeConv) return;
     
@@ -1294,7 +1286,6 @@ export default function Dashboard() {
         onDeleteChat={handleDeleteChat}
         onSearch={handleSearch}
         onAddChat={() => setShowNewChat(true)}
-        onEditProfile={() => setShowProfileEdit(true)}
         showSidebar={showSidebar}
         onToggleSidebar={() => setShowSidebar(false)}
       />
@@ -1420,16 +1411,6 @@ export default function Dashboard() {
           onClose={() => setShowNewChat(false)}
           onStartDirect={handleStartDirect}
           onGroupCreated={handleGroupCreated}
-        />
-      )}
-
-      {showProfileEdit && socket && user && (
-        <ProfileEditModal
-          currentUsername={user.username}
-          currentAvatar={user.avatar}
-          socket={socket}
-          onClose={() => setShowProfileEdit(false)}
-          onUpdate={handleProfileUpdate}
         />
       )}
 
