@@ -302,14 +302,15 @@ interface AudioCallUIProps {
   user: { id: string; username: string } | null;
   direction: 'outgoing' | 'incoming';
   initialSdp?: string;
+  initialCandidates?: RTCIceCandidateInit[];
 }
 
-export default function AudioCallUI({ contact, onEnd, socket, user, direction, initialSdp }: AudioCallUIProps) {
+export default function AudioCallUI({ contact, onEnd, socket, user, direction, initialSdp, initialCandidates }: AudioCallUIProps) {
   const {
     remoteStream, isMuted, audioLevel, connected, callStatus, callError, seconds,
     receiverReachable,
     toggleMute, switchAudioDevice, resumePlayback, setPlaybackVolume, handleEnd, formatTime,
-  } = useCall({ socket, contact, user, direction, initialSdp, type: 'audio', onEnd });
+  } = useCall({ socket, contact, user, direction, initialSdp, initialCandidates, type: 'audio', onEnd });
 
   const audioRef = useRef<HTMLAudioElement>(null);
   const [showSettings, setShowSettings] = useState(false);

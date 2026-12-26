@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
 import styled, { keyframes } from 'styled-components';
 import { Avatar, Button, Input, PasswordInput } from '../common';
-import { FiX, FiAlertTriangle, FiTrash2, FiBell, FiBellOff, FiSmartphone, FiCamera, FiCheck } from 'react-icons/fi';
+import { FiX, FiAlertTriangle, FiTrash2, FiBell, FiBellOff, FiSmartphone, FiCamera, FiCheck, FiLogOut, FiMoon, FiSun } from 'react-icons/fi';
 import { useAuth } from '../../contexts/AuthContext';
+import { useTheme } from '../../contexts/ThemeContext';
 import { useSocket } from '../../contexts/SocketContext';
 import { apiUrl } from '../../utils/api';
 import { isIOS, isIOSStandalone, canIOSReceivePush } from '../../utils/iosCapability';
@@ -145,6 +146,30 @@ const SuccessMsg = styled.div`
   text-align: center;
   white-space: pre-line;
   margin-bottom: ${({ theme }) => theme.spacing.md};
+`;
+
+const ToggleBtn = styled.button<{ $on: boolean }>`
+  position: relative;
+  width: 48px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid ${({ theme }) => theme.colors.border};
+  background: ${({ $on, theme }) => ($on ? theme.colors.primary.echoBlue : theme.colors.bg.hover)};
+  transition: background 0.2s ease;
+  flex-shrink: 0;
+
+  &::after {
+    content: '';
+    position: absolute;
+    top: 3px;
+    left: ${({ $on }) => ($on ? '23px' : '3px')};
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: #fff;
+    transition: left 0.2s ease;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  }
 `;
 
 const Footer = styled.div`
@@ -797,7 +822,8 @@ function ProfileSettings() {
 }
 
 export default function SettingsModal({ onClose }: SettingsModalProps) {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
+  const { isDark, toggleTheme } = useTheme();
   const [step, setStep] = useState<'initial' | 'confirm'>('initial');
   const [password, setPassword] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -970,6 +996,20 @@ export default function SettingsModal({ onClose }: SettingsModalProps) {
           <ProfileSettings />
 
           <Section>
+            <SectionTitle>Appearance</SectionTitle>
+            <NotifRow>
+              <NotifIconBox $on={isDark}>
+                {isDark ? <FiMoon /> : <FiSun />}
+              </NotifIconBox>
+              <NotifText>
+                <NotifTitle>Dark mode</NotifTitle>
+                <NotifDesc>Use the darker theme on this device.</NotifDesc>
+              </NotifText>
+              <ToggleBtn $on={isDark} onClick={toggleTheme} aria-label="Toggle dark mode" />
+            </NotifRow>
+          </Section>
+
+          <Section>
             <SectionTitle>Notifications</SectionTitle>
             <SectionDesc>
               Receive a push notification when someone messages or calls you.
@@ -1062,6 +1102,14 @@ export default function SettingsModal({ onClose }: SettingsModalProps) {
                 Manage your account settings. Deleting your account is permanent
                 and cannot be undone.
               </SectionDesc>
+              <Button
+                variant="secondary"
+                onClick={() => { if (window.confirm('Log out of Echoza?')) logout(); }}
+                fullWidth
+                style={{ marginBottom: 8 }}
+              >
+                <FiLogOut /> Log out
+              </Button>
               <Button
                 variant="danger"
                 onClick={() => setStep('confirm')}

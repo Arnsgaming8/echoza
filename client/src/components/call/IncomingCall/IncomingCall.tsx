@@ -196,12 +196,12 @@ const BottomSwipeHint = styled.div`
 interface IncomingCallProps {
   caller: { id: string; username: string; avatar: string };
   type: 'audio' | 'video';
+  groupName?: string;
   onAccept: () => void;
   onDecline: () => void;
 }
 
-export default function IncomingCall({ caller, type, onAccept, onDecline }: IncomingCallProps) {
-  const ringtoneRef = useRef<{ stop: () => void } | null>(null);
+export default function IncomingCall({ caller, type, groupName, onAccept, onDecline }: IncomingCallProps) {
 
   useEffect(() => {
     let ctx: AudioContext | undefined;
@@ -257,7 +257,11 @@ export default function IncomingCall({ caller, type, onAccept, onDecline }: Inco
           <Avatar username={caller.username} src={caller.avatar} size={100} />
         </AvatarGlow>
         <CallerName>{caller.username}</CallerName>
-        <CallTypeLabel>{type === 'video' ? 'Video' : 'Audio'} Call</CallTypeLabel>
+        <CallTypeLabel>
+          {groupName
+            ? `Group ${type === 'video' ? 'Video' : 'Audio'} Call · ${groupName}`
+            : `${type === 'video' ? 'Video' : 'Audio'} Call`}
+        </CallTypeLabel>
       </CenterContent>
       <BottomActions>
         <MainButtons>

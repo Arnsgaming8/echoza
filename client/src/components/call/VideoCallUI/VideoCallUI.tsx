@@ -402,14 +402,15 @@ interface VideoCallUIProps {
   user: { id: string; username: string } | null;
   direction: 'outgoing' | 'incoming';
   initialSdp?: string;
+  initialCandidates?: RTCIceCandidateInit[];
 }
 
-export default function VideoCallUI({ contact, onEnd, socket, user, direction, initialSdp }: VideoCallUIProps) {
+export default function VideoCallUI({ contact, onEnd, socket, user, direction, initialSdp, initialCandidates }: VideoCallUIProps) {
   const {
     localStream, remoteStream, isMuted, isCameraOn, audioLevel, connected, callStatus, callError, seconds,
     receiverReachable,
     toggleMute, toggleCamera, flipCamera, switchAudioDevice, resumePlayback, setPlaybackVolume, handleEnd, formatTime,
-  } = useCall({ socket, contact, user, direction, initialSdp, type: 'video', onEnd });
+  } = useCall({ socket, contact, user, direction, initialSdp, initialCandidates, type: 'video', onEnd });
 
   const [controlsVisible, setControlsVisible] = useState(true);
   const [localPos, setLocalPos] = useState(() => getCornerPos('bottom-right'));

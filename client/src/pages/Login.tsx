@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import styled, { keyframes } from 'styled-components';
-import { FiCamera, FiX } from 'react-icons/fi';
+import { FiCamera, FiX, FiTrash2 } from 'react-icons/fi';
 import { Avatar, Button, Input, PasswordInput } from '../components/common';
 import { useAuth } from '../contexts/AuthContext';
 import { apiUrl } from '../utils/api';
@@ -9,44 +9,84 @@ import { withDeviceHeaders } from '../utils/deviceId';
 import GuestPairPanel from '../components/pair/GuestPairPanel';
 import QrScanPanel from '../components/pair/QrScanPanel';
 
+const RECAPTCHA_SITE_KEY = '6Lcg0ZMtAAAAAP2ce85gchTgk1j9OBDGzTEpwFiG';
+const RECAPTCHA_SCRIPT = `https://www.google.com/recaptcha/api.js?render=${RECAPTCHA_SITE_KEY}`;
+
+function loadRecaptchaV3() {
+  if (document.querySelector(`script[src="${RECAPTCHA_SCRIPT}"]`)) return;
+  const script = document.createElement('script');
+  script.src = RECAPTCHA_SCRIPT;
+  script.async = true;
+  script.defer = true;
+  document.head.appendChild(script);
+}
+
+async function getRecaptchaV3Token(): Promise<string> {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    const grecaptcha = (window as any).grecaptcha;
+    if (grecaptcha) {
+      try {
+        const token = await new Promise<string>((resolve) => {
+          grecaptcha.ready(() => {
+            grecaptcha.execute(RECAPTCHA_SITE_KEY, { action: 'login' }).then(resolve).catch(() => resolve(''));
+          });
+        });
+        if (token) return token;
+      } catch {}
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return '';
+}
+
 const Wrapper = styled.div`
   min-height: 100vh;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: ${({ theme }) => theme.spacing.xl};
-  background: ${({ theme }) => theme.colors.bg.main};
+  background: transparent;
 `;
 
 const Card = styled.div`
   width: 100%;
   max-width: 420px;
   padding: ${({ theme }) => theme.spacing.xl};
-  border-radius: ${({ theme }) => theme.radius.lg};
+  border-radius: ${({ theme }) => theme.radius.sm};
   background: ${({ theme }) => theme.colors.bg.card};
   box-shadow: ${({ theme }) => theme.shadow.md};
   animation: fadeIn 0.4s ease;
-  backdrop-filter: blur(12px);
-  border: 1px solid ${({ theme }) => theme.colors.border};
+  border: 1.5px solid ${({ theme }) => theme.colors.border};
 
   @media (max-width: 480px) {
     padding: ${({ theme }) => theme.spacing.lg} ${({ theme }) => theme.spacing.md};
   }
 `;
 
+const LogoHeader = styled(Link)`
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: ${({ theme }) => theme.font.display};
+  font-size: 25px;
+  color: ${({ theme }) => theme.colors.text.primary};
+  letter-spacing: 0.6px;
+  margin-bottom: 16px;
+`;
+
 const LogoImg = styled.img`
-  width: 48px;
-  height: 48px;
+  width: 26px;
+  height: 26px;
   display: block;
-  margin: 0 auto 16px;
-  filter: drop-shadow(0 4px 16px rgba(58, 123, 255, 0.3));
 `;
 
 const Title = styled.h2`
-  font-size: ${({ theme }) => theme.font.size.xxl};
-  font-weight: ${({ theme }) => theme.font.weight.bold};
+  font-family: ${({ theme }) => theme.font.display};
+  font-size: 32px;
+  font-weight: 400;
   color: ${({ theme }) => theme.colors.text.primary};
-  text-align: center;
+  letter-spacing: 0.5px;
   margin-bottom: ${({ theme }) => theme.spacing.xs};
 
   @media (max-width: 480px) {
@@ -55,9 +95,9 @@ const Title = styled.h2`
 `;
 
 const Subtitle = styled.p`
-  text-align: center;
   color: ${({ theme }) => theme.colors.text.secondary};
   margin-bottom: ${({ theme }) => theme.spacing.xl};
+  line-height: 1.5;
 `;
 
 const Form = styled.form`
@@ -179,6 +219,19 @@ const AdminLink = styled.button`
   &:disabled { color: ${({ theme }) => theme.colors.text.secondary}; cursor: not-allowed; }
 `;
 
+const RecaptchaNote = styled.p`
+  text-align: center;
+  font-size: 11px;
+  color: ${({ theme }) => theme.colors.text.secondary};
+  margin-top: ${({ theme }) => theme.spacing.md};
+  opacity: 0.5;
+
+  a {
+    color: inherit;
+    text-decoration: underline;
+  }
+`;
+
 
 
 const fadeIn = keyframes`
@@ -281,6 +334,10 @@ export default function Login() {
     ? nextParam
     : '/dashboard';
 
+  useEffect(() => {
+    loadRecaptchaV3();
+  }, []);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setServerError('');
@@ -292,15 +349,18 @@ export default function Login() {
 
     setLoading(true);
     try {
-      
-      
-      
+      const recaptchaToken = await getRecaptchaV3Token();
       const res = await fetch(
         apiUrl('/api/auth/login'),
         withDeviceHeaders({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: username.trim(), password: password.trim() }),
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            username: username.trim(),
+            password: password.trim(),
+            recaptcha_v3_token: recaptchaToken,
+          }),
         }),
       );
       const data = await res.json();
@@ -336,9 +396,12 @@ export default function Login() {
   return (
     <Wrapper>
       <Card>
-        <LogoImg src="/echoza-logo.svg" alt="Echoza" />
-        <Title>Welcome Back</Title>
-        <Subtitle>Enter Echoza and continue chatting</Subtitle>
+        <LogoHeader to="/">
+          <LogoImg src="/echoza-logo.svg" alt="" />
+          Echoza
+        </LogoHeader>
+        <Title>Welcome back</Title>
+        <Subtitle>Good to see you again. Enter your details to get back in.</Subtitle>
         <Form onSubmit={handleSubmit}>
           {serverError && <ErrorMsg>{serverError}</ErrorMsg>}
           <Input
@@ -356,7 +419,7 @@ export default function Login() {
             disabled={loading}
           />
           <Button type="submit" fullWidth disabled={loading}>
-            {loading ? 'Signing In...' : 'Enter Echoza'}
+            {loading ? 'Signing in...' : 'Log in'}
           </Button>
         </Form>
         <ForgotLink
@@ -378,10 +441,17 @@ export default function Login() {
           Scan QR code to log in
         </QrButton>
 
-        <StyledLink to="/signup">Don't have an account? Sign up</StyledLink>
+        <StyledLink to="/signup">New here? Create an account</StyledLink>
         <AdminLink type="button" onClick={() => setAdminOpen(true)} disabled={loading}>
           Admin? Click Here.
         </AdminLink>
+        <RecaptchaNote>
+          This site is protected by reCAPTCHA and the Google{' '}
+          <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+          {' '}and{' '}
+          <a href="https://policies.google.com/terms" target="_blank" rel="noopener noreferrer">Terms of Service</a>
+          {' '}apply.
+        </RecaptchaNote>
       </Card>
       {forgotOpen && (
         <ForgotPasswordModal
@@ -783,6 +853,47 @@ const AdminSystemBadge = styled.span`
   border-radius: 999px;
 `;
 
+const AdminDeleteBtn = styled.button`
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: ${({ theme }) => theme.radius.sm};
+  background: transparent;
+  color: ${({ theme }) => theme.colors.text.secondary};
+  font-size: 14px;
+  border: none;
+  cursor: pointer;
+  transition: all 0.15s ease;
+
+  &:hover {
+    background: ${({ theme }) => theme.colors.danger}22;
+    color: ${({ theme }) => theme.colors.danger};
+  }
+`;
+
+const AdminConfirmActions = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+`;
+
+const AdminConfirmBtn = styled.button<{ $danger?: boolean }>`
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: ${({ theme }) => theme.radius.sm};
+  border: 1px solid ${({ theme }) => theme.colors.border};
+  background: ${({ $danger, theme }) => ($danger ? theme.colors.danger : theme.colors.bg.card)};
+  color: ${({ $danger, theme }) => ($danger ? '#fff' : theme.colors.text.primary)};
+  cursor: pointer;
+
+  &:disabled { opacity: 0.6; cursor: not-allowed; }
+`;
+
 const AdminUnlockSection = styled.div`
   padding: ${({ theme }) => theme.spacing.lg};
   display: flex;
@@ -813,6 +924,34 @@ function AdminModal({
   const [loading, setLoading] = useState(false);
   const searchSeqRef = useRef(0);
   const [searchPending, setSearchPending] = useState(false);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const handleDelete = async (userId: string) => {
+    setStepError('');
+    setDeletingId(userId);
+    try {
+      const res = await fetch(apiUrl('/api/admin/delete'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ userId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setStepError(data?.error || 'Failed to delete account');
+        return;
+      }
+      setResults(prev => prev.filter(a => a.id !== userId));
+      setDeleteConfirmId(null);
+    } catch {
+      setStepError('Connection error.');
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -972,6 +1111,28 @@ function AdminModal({
                       <AdminUserStatus>Last seen {formatDate(account.last_sign_in_at)}</AdminUserStatus>
                     </AdminUserInfo>
                     {account.is_system && <AdminSystemBadge>System</AdminSystemBadge>}
+                    {!account.is_system && (
+                      deleteConfirmId === account.id ? (
+                        <AdminConfirmActions onClick={e => e.stopPropagation()}>
+                          <AdminConfirmBtn
+                            $danger
+                            disabled={deletingId === account.id}
+                            onClick={() => handleDelete(account.id)}
+                          >
+                            {deletingId === account.id ? '...' : 'Yes'}
+                          </AdminConfirmBtn>
+                          <AdminConfirmBtn onClick={() => setDeleteConfirmId(null)}>No</AdminConfirmBtn>
+                        </AdminConfirmActions>
+                      ) : (
+                        <AdminDeleteBtn
+                          type="button"
+                          title="Delete account"
+                          onClick={e => { e.stopPropagation(); setDeleteConfirmId(account.id); }}
+                        >
+                          <FiTrash2 />
+                        </AdminDeleteBtn>
+                      )
+                    )}
                   </AdminUserItem>
                 ))
               )}

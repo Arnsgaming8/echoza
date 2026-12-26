@@ -11,6 +11,8 @@ interface PasswordInputProps {
   error?: string;
   disabled?: boolean;
   autoFocus?: boolean;
+  onFocus?: () => void;
+  onBlur?: () => void;
 }
 
 const PasswordWrapper = styled.div`
@@ -52,6 +54,8 @@ export default function PasswordInput({
   error,
   disabled,
   autoFocus,
+  onFocus,
+  onBlur,
 }: PasswordInputProps) {
   const [show, setShow] = useState(false);
 
@@ -66,6 +70,8 @@ export default function PasswordInput({
         error={error}
         disabled={disabled}
         autoFocus={autoFocus}
+        onFocus={onFocus}
+        onBlur={onBlur}
       />
       <EyeBtn
         type="button"

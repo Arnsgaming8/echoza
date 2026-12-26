@@ -5,6 +5,7 @@ interface AvatarProps {
   username?: string;
   size?: number;
   online?: boolean;
+  inCall?: boolean;
   onClick?: () => void;
 }
 
@@ -38,20 +39,20 @@ const Fallback = styled.div<{ $size: number }>`
   text-transform: uppercase;
 `;
 
-const Dot = styled.span<{ $online: boolean; $size: number }>`
+const Dot = styled.span<{ $online: boolean; $inCall?: boolean; $size: number }>`
   position: absolute;
   bottom: 1px;
   right: 1px;
   width: ${({ $size }) => Math.max($size * 0.25, 8)}px;
   height: ${({ $size }) => Math.max($size * 0.25, 8)}px;
   border-radius: 50%;
-  background: ${({ $online, theme }) =>
-    $online ? theme.colors.secondary.mintGlow : theme.colors.secondary.warmGray};
-  border: 2px solid ${({ theme }) => theme.colors.bg.sidebar};
+  background: ${({ $online, $inCall, theme }) =>
+    $inCall ? '#C97A16' : $online ? theme.colors.secondary.mintGlow : theme.colors.secondary.warmGray};
+  border: 2px solid ${({ theme }) => theme.colors.border};
   transition: background 0.3s ease;
 `;
 
-export default function Avatar({ src, username, size = 40, online, onClick }: AvatarProps) {
+export default function Avatar({ src, username, size = 40, online, inCall, onClick }: AvatarProps) {
   return (
     <Wrapper $size={size} $onClick={onClick}>
       {src ? (
@@ -59,7 +60,7 @@ export default function Avatar({ src, username, size = 40, online, onClick }: Av
       ) : (
         <Fallback $size={size}>{username?.[0] || '?'}</Fallback>
       )}
-      {online !== undefined && <Dot $online={online} $size={size} />}
+      {online !== undefined && <Dot $online={online} $inCall={inCall} $size={size} />}
     </Wrapper>
   );
 }

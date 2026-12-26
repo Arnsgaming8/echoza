@@ -9,6 +9,8 @@ interface InputProps {
   error?: string;
   disabled?: boolean;
   onKeyDown?: (e: React.KeyboardEvent) => void;
+  onFocus?: () => void;
+  onBlur?: () => void;
   autoFocus?: boolean;
 }
 
@@ -27,12 +29,12 @@ const Label = styled.label`
 
 const StyledInput = styled.input<{ $hasError?: boolean }>`
   padding: 12px 16px;
-  border-radius: ${({ theme }) => theme.radius.md};
+  border-radius: ${({ theme }) => theme.radius.sm};
   background: ${({ theme }) => theme.colors.bg.input};
   color: ${({ theme }) => theme.colors.text.primary};
   font-size: ${({ theme }) => theme.font.size.md};
   border: 1.5px solid ${({ theme, $hasError }) =>
-    $hasError ? theme.colors.danger : 'transparent'};
+    $hasError ? theme.colors.danger : theme.colors.border};
   transition: all ${({ theme }) => theme.transition};
 
   &::placeholder {
@@ -65,6 +67,8 @@ export default function Input({
   error,
   disabled,
   onKeyDown,
+  onFocus,
+  onBlur,
   autoFocus,
 }: InputProps) {
   return (
@@ -78,6 +82,8 @@ export default function Input({
         $hasError={!!error}
         disabled={disabled}
         onKeyDown={onKeyDown}
+        onFocus={onFocus}
+        onBlur={onBlur}
         autoFocus={autoFocus}
       />
       {error && <ErrorText>{error}</ErrorText>}
