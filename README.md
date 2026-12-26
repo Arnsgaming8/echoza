@@ -4,9 +4,8 @@
 
 <h1 align="center">Echoza</h1>
 
-<!-- Oracle Cloud logo source: https://commons.wikimedia.org/wiki/File:Oracle_cloud.png -->
 <p align="center">
-  <a href="https://www.oracle.com/cloud/"><img src="docs/oracle-cloud-logo.png" alt="Oracle Cloud logo" width="132" /></a><br />
+  <a href="https://www.oracle.com/cloud/"><img src="docs/oracle-cloud-logo.svg" alt="Oracle Cloud logo" width="64" height="40" /></a><br />
   <sub>Powered by Oracle Cloud</sub>
 </p>
 
@@ -184,7 +183,7 @@ echoza/
 │   └── .env.example              # full environment template (no secrets)
 ├── docs/                         # images used in this README
 │   ├── preview.png               # landing page preview
-│   └── oracle-cloud-logo.png     # Oracle Cloud logo
+│   └── oracle-cloud-logo.svg     # Oracle Cloud logo
 ├── turn/                         # coturn configuration and setup scripts
 ├── backup-uploads.sh             # daily backup cron for local uploads
 ├── watchdog.sh                   # process watchdog used by cron
