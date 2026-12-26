@@ -4,6 +4,12 @@
 
 <h1 align="center">Echoza</h1>
 
+<!-- Oracle Cloud logo source: https://commons.wikimedia.org/wiki/File:Oracle_cloud.png -->
+<p align="center">
+  <a href="https://www.oracle.com/cloud/"><img src="docs/oracle-cloud-logo.png" alt="Oracle Cloud logo" width="132" /></a><br />
+  <sub>Powered by Oracle Cloud</sub>
+</p>
+
 <p align="center"><strong>Friends, not phones</strong></p>
 
 <p align="center">
@@ -33,7 +39,6 @@
 - [Architecture](#architecture)
 - [Tech stack](#tech-stack)
 - [Project structure](#project-structure)
-- [Quick start](#quick-start)
 - [Environment variables](#environment-variables)
 - [API overview](#api-overview)
 - [Deployment notes](#deployment-notes)
@@ -177,80 +182,14 @@ echoza/
 │   ├── schema.sql                # full PostgreSQL schema (validated against production)
 │   ├── ecosystem.config.cjs      # PM2 config, loads server/.env
 │   └── .env.example              # full environment template (no secrets)
-├── docs/preview.png              # landing page preview used in this README
+├── docs/                         # images used in this README
+│   ├── preview.png               # landing page preview
+│   └── oracle-cloud-logo.png     # Oracle Cloud logo
 ├── turn/                         # coturn configuration and setup scripts
 ├── backup-uploads.sh             # daily backup cron for local uploads
 ├── watchdog.sh                   # process watchdog used by cron
 └── render.yaml                   # legacy Render blueprint (secrets scrubbed)
 ```
-
----
-
-## Quick start
-
-### Requirements
-
-- Node.js **22+** and npm
-- PostgreSQL **14+** (local server or a free Neon database)
-- Optional: Cloudflare R2 bucket + API token, TURN server, VAPID keys, Resend API key
-
-`ffmpeg-static` and `sharp` ship their own binaries, so you do not need to install ffmpeg separately.
-
-### 1. Clone and install
-
-```bash
-git clone https://github.com/Arnsgaming8/echoza.git
-cd echoza
-npm install --prefix server
-npm install --prefix client
-```
-
-### 2. Configure environment
-
-```bash
-cp server/.env.example server/.env
-# Edit server/.env — at minimum set DATABASE_URL and JWT_SECRET
-```
-
-`server/.env.example` lists every supported variable with safe placeholders. The [environment variables](#environment-variables) section explains each one.
-
-### 3. Create the database schema
-
-Run the full schema on a fresh database (use your `DATABASE_URL` from `server/.env`):
-
-```bash
-psql "$DATABASE_URL" -f server/schema.sql
-```
-
-`server/schema.sql` matches the production schema (10 tables, constraints, and indexes). On startup the server also runs `bootstrapSchema()` to add newer columns and helper tables. The old `server/migration.sql` is a partial legacy schema and is no longer used.
-
-### 4. Run in development
-
-Node 22 can load `server/.env` directly. Do **not** use `source server/.env`; database URLs often contain `&` and break shell parsing.
-
-```bash
-# Terminal 1 — backend on http://localhost:3001
-cd server
-node --env-file=.env --import tsx --watch src/index.ts
-
-# Terminal 2 — frontend on http://localhost:5173 (proxies /api and /socket.io)
-cd ..
-npm run dev --prefix client
-```
-
-Open <http://localhost:5173>.
-
-### 5. Build and run for production
-
-```bash
-npm run build --prefix client     # outputs client/dist
-(cd server && npx tsc)            # outputs server/dist
-pm2 startOrRestart server/ecosystem.config.cjs --update-env
-```
-
-`server/ecosystem.config.cjs` parses `server/.env` itself, sets `NODE_ENV=production`, and runs `server/dist/index.js` as the `echoza` PM2 app. The Express server serves `client/dist` and falls back to `index.html` for client-side routes.
-
-> The server must be started with `server/.env` loaded. `npm run dev` and `npm start` use `tsx` and do not read `.env` on their own; use the PM2 config, `node --env-file=.env --import tsx ...`, or export the variables into the process environment.
 
 ---
 
