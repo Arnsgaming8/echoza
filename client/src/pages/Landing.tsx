@@ -270,7 +270,7 @@ export default function Landing() {
         <Content>
           <TextSection>
             <Title>Echoza</Title>
-            <Subtitle>Text. Talk. Connect.</Subtitle>
+            <Subtitle>Friends, not phones</Subtitle>
             <ButtonGroup>
               <Button size="lg" onClick={() => navigate('/signup')}>
                 Sign Up
