@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import styled, { keyframes, css } from 'styled-components';
 import { Socket } from 'socket.io-client';
-import { FiMic, FiMicOff, FiCamera, FiCameraOff, FiRotateCw, FiX, FiSettings } from 'react-icons/fi';
+import { FiMic, FiMicOff, FiCamera, FiCameraOff, FiRotateCw, FiX, FiSettings, FiMonitor, FiMaximize2 } from 'react-icons/fi';
 import { useCall } from '../../../utils/useCall';
 
 const fadeIn = keyframes`
@@ -106,6 +106,10 @@ const BottomControlsBar = styled.div<{ $visible: boolean }>`
   opacity: ${({ $visible }) => $visible ? 1 : 0};
   transition: opacity 0.3s ease;
   pointer-events: ${({ $visible }) => $visible ? 'auto' : 'none'};
+  @media (max-width: 480px) {
+    gap: 6px;
+    padding: 16px 6px 40px;
+  }
 `;
 
 const CtrlBtn = styled.button<{ $danger?: boolean; $active?: boolean; $bg?: string }>`
@@ -117,6 +121,11 @@ const CtrlBtn = styled.button<{ $danger?: boolean; $active?: boolean; $bg?: stri
   justify-content: center;
   font-size: 20px;
   transition: all 0.15s ease;
+  @media (max-width: 480px) {
+    width: 42px;
+    height: 42px;
+    font-size: 17px;
+  }
   background: ${({ $danger, $active, $bg }) =>
     $bg ? $bg :
     $danger ? '#ff3b30' :
@@ -131,6 +140,11 @@ const EndCallBtn = styled.button`
   width: 56px;
   height: 56px;
   border-radius: 50%;
+  @media (max-width: 480px) {
+    width: 48px;
+    height: 48px;
+    font-size: 21px;
+  }
   background: #ff3b30;
   color: white;
   font-size: 24px;
@@ -409,7 +423,8 @@ export default function VideoCallUI({ contact, onEnd, socket, user, direction, i
   const {
     localStream, remoteStream, isMuted, isCameraOn, audioLevel, connected, callStatus, callError, seconds,
     receiverReachable,
-    toggleMute, toggleCamera, flipCamera, switchAudioDevice, resumePlayback, setPlaybackVolume, handleEnd, formatTime,
+    toggleMute, toggleCamera, toggleScreenShare, flipCamera, switchAudioDevice, resumePlayback, setPlaybackVolume, handleEnd, formatTime,
+    isScreenSharing,
   } = useCall({ socket, contact, user, direction, initialSdp, initialCandidates, type: 'video', onEnd });
 
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -421,9 +436,11 @@ export default function VideoCallUI({ contact, onEnd, socket, user, direction, i
   const [selectedSpeaker, setSelectedSpeaker] = useState('');
   const [volume, setVolume] = useState(1);
   const [remoteCameraOff, setRemoteCameraOff] = useState(false);
+  const [isPipActive, setIsPipActive] = useState(false);
 
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
+  const pipWindowRef = useRef<Window | null>(null);
   const controlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragStartRef = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const snapCornerRef = useRef<SnapCorner>('bottom-right');
@@ -452,6 +469,46 @@ export default function VideoCallUI({ contact, onEnd, socket, user, direction, i
   
   useEffect(() => { if (localVideoRef.current && localStream) localVideoRef.current.srcObject = localStream; }, [localStream]);
   useEffect(() => { if (remoteVideoRef.current && remoteStream) { remoteVideoRef.current.srcObject = remoteStream; remoteVideoRef.current.play().catch(() => {}); } }, [remoteStream]);
+
+  useEffect(() => {
+    const video = remoteVideoRef.current;
+    if (!video) return;
+    const onEnter = () => setIsPipActive(true);
+    const onLeave = () => setIsPipActive(false);
+    video.addEventListener('enterpictureinpicture', onEnter);
+    video.addEventListener('leavepictureinpicture', onLeave);
+    return () => {
+      video.removeEventListener('enterpictureinpicture', onEnter);
+      video.removeEventListener('leavepictureinpicture', onLeave);
+    };
+  }, [remoteStream, callStatus]);
+
+  useEffect(() => {
+    if (!connected) return;
+    const onVisibility = () => {
+      if (document.visibilityState !== 'hidden') return;
+      const video = remoteVideoRef.current;
+      if (!video || pipWindowRef.current || document.pictureInPictureElement) return;
+      if (!document.pictureInPictureEnabled || video.readyState < 2) return;
+      video.requestPictureInPicture().catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [connected]);
+
+  useEffect(() => {
+    if (callStatus !== 'missed' && callStatus !== 'declined' && callStatus !== 'failed') return;
+    pipWindowRef.current?.close();
+    pipWindowRef.current = null;
+    if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
+    setIsPipActive(false);
+  }, [callStatus]);
+
+  useEffect(() => () => {
+    pipWindowRef.current?.close();
+    pipWindowRef.current = null;
+    if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
+  }, []);
 
   
   useEffect(() => {
@@ -507,6 +564,50 @@ export default function VideoCallUI({ contact, onEnd, socket, user, direction, i
     setVolume(v);
     setPlaybackVolume(v);
   }, [setPlaybackVolume]);
+
+  const handleTogglePiP = useCallback(async () => {
+    const video = remoteVideoRef.current;
+    if (!video) return;
+    const dpip = (window as any).documentPictureInPicture;
+    if (pipWindowRef.current) {
+      pipWindowRef.current.close();
+      pipWindowRef.current = null;
+      setIsPipActive(false);
+      return;
+    }
+    if (document.pictureInPictureElement) {
+      await document.exitPictureInPicture().catch(() => {});
+      return;
+    }
+    if (dpip && typeof dpip.requestWindow === 'function') {
+      try {
+        const win: Window = await dpip.requestWindow({ width: 360, height: 240 });
+        pipWindowRef.current = win;
+        win.document.title = `Echoza call with ${contact.username}`;
+        win.document.body.style.cssText = 'margin:0;background:#000;overflow:hidden;';
+        const clone = win.document.createElement('video');
+        clone.autoplay = true;
+        clone.playsInline = true;
+        clone.muted = true;
+        clone.style.cssText = 'width:100%;height:100%;object-fit:cover;';
+        clone.srcObject = video.srcObject;
+        win.document.body.appendChild(clone);
+        clone.play().catch(() => {});
+        win.addEventListener('pagehide', () => {
+          pipWindowRef.current = null;
+          setIsPipActive(false);
+        });
+        setIsPipActive(true);
+        return;
+      } catch {
+        pipWindowRef.current = null;
+      }
+    }
+    try {
+      await video.requestPictureInPicture();
+      setIsPipActive(true);
+    } catch {}
+  }, [contact.username]);
 
   const handlePointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
@@ -652,6 +753,12 @@ export default function VideoCallUI({ contact, onEnd, socket, user, direction, i
           </CtrlBtn>
           <CtrlBtn $active={isCameraOn} onClick={e => { e.stopPropagation(); toggleCamera(); }}>
             {isCameraOn ? <FiCamera /> : <FiCameraOff />}
+          </CtrlBtn>
+          <CtrlBtn $active={isScreenSharing} title="Share screen" aria-label="Share screen" onClick={e => { e.stopPropagation(); void toggleScreenShare(); }}>
+            <FiMonitor />
+          </CtrlBtn>
+          <CtrlBtn $active={isPipActive} title="Floating call window" aria-label="Floating call window" onClick={e => { e.stopPropagation(); void handleTogglePiP(); }}>
+            <FiMaximize2 />
           </CtrlBtn>
           <CtrlBtn $active onClick={e => { e.stopPropagation(); flipCamera(); }}>
             <FiRotateCw />

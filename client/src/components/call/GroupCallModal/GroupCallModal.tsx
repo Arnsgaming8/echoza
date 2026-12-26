@@ -111,6 +111,8 @@ const Video = styled.video`
 `;
 
 const AvatarWrap = styled.div`
+  position: relative;
+  z-index: 2;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -421,13 +423,15 @@ export default function GroupCallModal({
           const connected = connectedPeers.has(member.id);
           return (
             <Tile key={member.id}>
-              {stream && hasLiveVideo ? (
+              {stream && (
                 <Video
                   ref={(el) => { remoteVideoRefs.current[member.id] = el; }}
                   autoPlay
                   playsInline
+                  style={hasLiveVideo ? undefined : { opacity: 0 }}
                 />
-              ) : (
+              )}
+              {!hasLiveVideo && (
                 <AvatarWrap>
                   <AvatarCircle>
                     {member.avatar ? <AvatarImg src={member.avatar} alt={member.username} /> : member.username[0]?.toUpperCase()}

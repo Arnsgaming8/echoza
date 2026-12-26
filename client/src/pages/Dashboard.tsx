@@ -17,7 +17,7 @@ import PermissionOnboarding from '../components/onboarding/PermissionOnboarding'
 import { useSocket, setCallActive } from '../contexts/SocketContext';
 import { useAuth } from '../contexts/AuthContext';
 
-import { FiMessageSquare } from 'react-icons/fi';
+import { FiMessageSquare, FiChevronDown } from 'react-icons/fi';
 import { apiUrl } from '../utils/api';
 import { addToOutbox, loadOutbox, removeFromOutbox } from '../utils/messageOutbox';
 import { canIOSReceivePush, isIOS } from '../utils/iosCapability';
@@ -131,6 +131,7 @@ const Main = styled.div`
 `;
 
 const ChatArea = styled.div`
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -189,6 +190,26 @@ const EmptyChat = styled.div`
 
 const MessagesEnd = styled.div`
   height: 8px;
+`;
+
+const ScrollToBottomButton = styled.button`
+  position: absolute;
+  right: 22px;
+  bottom: 96px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid ${({ theme }) => theme.colors.border};
+  background: ${({ theme }) => theme.colors.bg.card};
+  color: ${({ theme }) => theme.colors.text.primary};
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  z-index: 15;
+  transition: transform 0.15s ease;
+  &:hover { transform: translateY(-1px); }
 `;
 
 const Footer = styled.footer`
@@ -359,6 +380,8 @@ export default function Dashboard() {
   const [activeConv, setActiveConv] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [typingUsers, setTypingUsers] = useState<Set<string>>(new Set());
+  const [typingNames, setTypingNames] = useState<Record<string, string>>({});
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [callContact, setCallContact] = useState<Contact | null>(null);
   const [showAudioCall, setShowAudioCall] = useState(false);
   const [showVideoCall, setShowVideoCall] = useState(false);
@@ -780,13 +803,13 @@ export default function Dashboard() {
     const finishWithNotice = () => {
       if (stopped) return;
       stopped = true;
-      if (!showAudioCallRef.current && !showVideoCallRef.current && !groupCallActiveRef.current) {
+      if (!showAudioCallRef.current && !showVideoCallRef.current && !groupCallActiveRef.current && !incomingGroupCallRef.current) {
         setCallEndedNotice(true);
       }
     };
     const check = () => {
       if (stopped) return;
-      if (showAudioCallRef.current || showVideoCallRef.current || groupCallActiveRef.current) {
+      if (showAudioCallRef.current || showVideoCallRef.current || groupCallActiveRef.current || incomingGroupCallRef.current) {
         stopped = true;
         return;
       }
@@ -795,7 +818,7 @@ export default function Dashboard() {
         .then(res => (res && res.ok ? res.json() : null))
         .then(pending => {
           if (stopped) return;
-          if (showAudioCallRef.current || showVideoCallRef.current || groupCallActiveRef.current) {
+          if (showAudioCallRef.current || showVideoCallRef.current || groupCallActiveRef.current || incomingGroupCallRef.current) {
             stopped = true;
             return;
           }
@@ -856,6 +879,12 @@ export default function Dashboard() {
 
 
 
+
+  const handleMessagesScroll = useCallback(() => {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    setShowScrollToBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 160);
+  }, []);
 
   const scrollToBottom = useCallback((force = false) => {
     setTimeout(() => {
@@ -1030,9 +1059,10 @@ export default function Dashboard() {
       socket.emit('conversations:list');
     });
 
-    socket.on('typing:start', ({ userId: typingUserId, conversationId }: { userId: string; conversationId: string }) => {
+    socket.on('typing:start', ({ userId: typingUserId, username: typingUsername, conversationId }: { userId: string; username?: string; conversationId: string }) => {
       if (conversationId === activeChatRef.current) {
         setTypingUsers(prev => new Set(prev).add(typingUserId));
+        if (typingUsername) setTypingNames(prev => ({ ...prev, [typingUserId]: typingUsername }));
       }
     });
 
@@ -1041,6 +1071,12 @@ export default function Dashboard() {
         setTypingUsers(prev => {
           const next = new Set(prev);
           next.delete(typingUserId);
+          return next;
+        });
+        setTypingNames(prev => {
+          if (!(typingUserId in prev)) return prev;
+          const next = { ...prev };
+          delete next[typingUserId];
           return next;
         });
       }
@@ -1063,6 +1099,7 @@ export default function Dashboard() {
         setIncomingGroupCall(ring);
         return;
       }
+      if (incomingGroupCallRef.current) return;
       const decision = decideIncomingCall({
         inGroupCall: groupCallActiveRef.current,
         callUiActive: showAudioCallRef.current || showVideoCallRef.current,
@@ -1179,6 +1216,8 @@ export default function Dashboard() {
     setActiveConv(conv);
     setMessages([]);
     setTypingUsers(new Set());
+    setTypingNames({});
+    setShowScrollToBottom(false);
     setShowSidebar(false);
     setDeleteMode(false);
     setSelectedMessages(new Set());
@@ -1303,6 +1342,7 @@ export default function Dashboard() {
           setActiveConv(null);
           setMessages([]);
           setTypingUsers(new Set());
+          setTypingNames({});
         }
         return;
       }
@@ -1692,6 +1732,7 @@ export default function Dashboard() {
   const typingUsername = activeConv?.isGroup
     ? 'Someone'
     : activeConv?.contact?.username || '';
+  const isHoliday = new Date().getMonth() === 11 && new Date().getDate() === 25;
 
   const showTyping = Array.from(typingUsers).filter(id => {
     if (activeConv?.isGroup) return id !== user?.id;
@@ -1750,11 +1791,15 @@ export default function Dashboard() {
         <ChatArea>
           {activeChat && activeConv ? (
             <>
-              <MessagesContainer ref={messagesContainerRef}>
+              <MessagesContainer ref={messagesContainerRef} onScroll={handleMessagesScroll}>
                 {messages.length === 0 && (
                   <EmptyChat>
                     <FiMessageSquare size={40} />
-                    <p>No messages yet. Say hello!</p>
+                    {isHoliday ? (
+                      <p>No messages yet. Say hello and share some holiday cheer!</p>
+                    ) : (
+                      <p>No messages yet. Say hello!</p>
+                    )}
                   </EmptyChat>
                 )}
                 {messages.map((msg, i) => {
@@ -1781,12 +1826,21 @@ export default function Dashboard() {
                 {showTyping.map(uid => (
                   <TypingIndicator key={uid} username={
                     activeConv.isGroup
-                      ? (messages.find(m => m.senderId === uid)?.senderUsername || 'Someone')
+                      ? (typingNames[uid] || messages.find(m => m.senderId === uid)?.senderUsername || 'Someone')
                       : typingUsername
                   } />
                 ))}
                 <MessagesEnd ref={messagesEndRef} />
               </MessagesContainer>
+              {showScrollToBottom && (
+                <ScrollToBottomButton
+                  type="button"
+                  aria-label="Scroll to latest messages"
+                  onClick={() => { scrollToBottom(true); setShowScrollToBottom(false); }}
+                >
+                  <FiChevronDown size={20} />
+                </ScrollToBottomButton>
+              )}
               <ChatInput
                 key={activeChat}
                 onSend={handleSend}

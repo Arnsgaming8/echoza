@@ -143,6 +143,8 @@ export function useGroupCall({
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const pendingCandidatesRef = useRef<Map<string, RTCIceCandidate[]>>(new Map());
   const localStreamRef = useRef<MediaStream | null>(null);
+  const isMutedRef = useRef(false);
+  isMutedRef.current = isMuted;
   const isCameraOnRef = useRef(true);
   isCameraOnRef.current = isCameraOn;
   const typeRef = useRef(type);
@@ -306,6 +308,7 @@ export function useGroupCall({
           try { track.stop(); } catch {}
           stream.removeTrack(track);
           if (newTrack) {
+            newTrack.enabled = isCameraOnRef.current;
             stream.addTrack(newTrack);
             await replaceSenderTrack(newTrack);
             newTrack.addEventListener('ended', () => { void recoverMedia(); });
@@ -322,6 +325,7 @@ export function useGroupCall({
           try { track.stop(); } catch {}
           stream.removeTrack(track);
           if (newTrack) {
+            newTrack.enabled = !isMutedRef.current;
             stream.addTrack(newTrack);
             await replaceSenderTrack(newTrack);
             newTrack.addEventListener('ended', () => { void recoverMedia(); });
@@ -660,7 +664,7 @@ export function useGroupCall({
         if (cancelled || endedRef.current) return;
         if (document.visibilityState !== 'visible') return;
         const stream = localStreamRef.current;
-        const force = isIOS() || (!!stream && stream.getTracks().some((t) => t.readyState === 'ended' || t.muted || !t.enabled));
+        const force = isIOS() || (!!stream && stream.getTracks().some((t) => t.readyState === 'ended' || t.muted));
         void recoverMedia({ force });
         pcsRef.current.forEach((pc) => {
           if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed') {
@@ -673,7 +677,7 @@ export function useGroupCall({
         void acquireWakeLock();
         if (cancelled || endedRef.current) return;
         const stream = localStreamRef.current;
-        const force = isIOS() || (!!stream && stream.getTracks().some((t) => t.readyState === 'ended' || t.muted || !t.enabled));
+        const force = isIOS() || (!!stream && stream.getTracks().some((t) => t.readyState === 'ended' || t.muted));
         void recoverMedia({ force });
       };
       document.addEventListener('visibilitychange', onVisibilityChange);
@@ -818,6 +822,7 @@ export function useGroupCall({
         if (sender) replacements.push(sender.replaceTrack(newTrack).catch(() => {}));
       }
       await Promise.all(replacements);
+      newTrack.enabled = true;
       stream.removeTrack(oldTrack);
       stream.addTrack(newTrack);
       newTrack.addEventListener('ended', () => { void recoverMedia(); });
