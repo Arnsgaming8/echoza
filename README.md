@@ -4,12 +4,12 @@
 
 <h1 align="center">Echoza</h1>
 
+<p align="center"><strong>Friends, not phones</strong></p>
+
 <p align="center">
   <a href="https://www.oracle.com/cloud/"><img src="docs/oracle-cloud-logo.svg" alt="Oracle Cloud logo" width="64" height="40" /></a><br />
   <sub>Powered by Oracle Cloud</sub>
 </p>
-
-<p align="center"><strong>Friends, not phones</strong></p>
 
 <p align="center">
   A free chat app for the friends without phones. Text, share files, and make audio and video calls from any browser. Install it as a PWA for notifications and home-screen access.
