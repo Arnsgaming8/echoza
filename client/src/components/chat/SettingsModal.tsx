@@ -433,6 +433,32 @@ function validateEmailInput(value: string): string {
   return '';
 }
 
+interface ProfileUpdateResult {
+  success?: boolean;
+  error?: string;
+  username?: string;
+  avatar?: string;
+  email?: string;
+}
+
+function getCropSourceRect(img: HTMLImageElement, zoom: number, x: number, y: number) {
+  const cropSize = CROP_SIZE / zoom;
+  return {
+    cropSize,
+    sx: Math.max(0, Math.min(-x / zoom, img.naturalWidth - cropSize)),
+    sy: Math.max(0, Math.min(-y / zoom, img.naturalHeight - cropSize)),
+  };
+}
+
+function clampCropPosition(img: HTMLImageElement, zoom: number, x: number, y: number) {
+  const minX = Math.min(0, CROP_SIZE - img.naturalWidth * zoom);
+  const minY = Math.min(0, CROP_SIZE - img.naturalHeight * zoom);
+  return {
+    x: Math.max(minX, Math.min(0, x)),
+    y: Math.max(minY, Math.min(0, y)),
+  };
+}
+
 function ProfileSettings() {
   const { user, updateUser } = useAuth();
   const { socket } = useSocket();
@@ -455,33 +481,61 @@ function ProfileSettings() {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const emailDirtyRef = useRef(false);
+  const socketRef = useRef(socket);
+  socketRef.current = socket;
+  const successTimerRef = useRef<number | null>(null);
+  const pendingProfileResultRef = useRef<((result: ProfileUpdateResult) => void) | null>(null);
+  const pendingProfileTimeoutRef = useRef<number | null>(null);
 
   const usernameLocked = LOCKED_USERNAMES.includes(user?.username || '');
 
   useEffect(() => {
-    const token = localStorage.getItem('echoza-token');
-    if (!token) return;
-    let cancelled = false;
-    fetch(apiUrl('/api/users/me'), { headers: { Authorization: `Bearer ${token}` } })
-      .then(res => (res.ok ? res.json() : null))
-      .then(data => {
-        if (!cancelled && data?.email !== undefined) {
-          setEmail(data.email || '');
-        }
-      })
-      .catch(() => {});
-    return () => { cancelled = true; };
+    if (!emailDirtyRef.current && user?.email !== undefined) {
+      setEmail(user.email || '');
+    }
+  }, [user?.email]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingProfileResultRef.current) {
+        socketRef.current?.off('profile:updateResult', pendingProfileResultRef.current);
+        pendingProfileResultRef.current = null;
+      }
+      if (pendingProfileTimeoutRef.current !== null) {
+        window.clearTimeout(pendingProfileTimeoutRef.current);
+        pendingProfileTimeoutRef.current = null;
+      }
+      if (successTimerRef.current !== null) {
+        window.clearTimeout(successTimerRef.current);
+        successTimerRef.current = null;
+      }
+    };
   }, []);
+
+  const clearPendingProfileRequest = () => {
+    if (pendingProfileResultRef.current) {
+      socketRef.current?.off('profile:updateResult', pendingProfileResultRef.current);
+      pendingProfileResultRef.current = null;
+    }
+    if (pendingProfileTimeoutRef.current !== null) {
+      window.clearTimeout(pendingProfileTimeoutRef.current);
+      pendingProfileTimeoutRef.current = null;
+    }
+  };
+
+  const dismissSuccess = () => {
+    if (successTimerRef.current !== null) {
+      window.clearTimeout(successTimerRef.current);
+      successTimerRef.current = null;
+    }
+    setSuccess(false);
+  };
 
   useEffect(() => {
     if (!cropSrc || !imgRef.current || !canvasRef.current) return;
     const img = imgRef.current;
-    const stageSize = CROP_SIZE;
-    const iw = img.naturalWidth;
-    const ih = img.naturalHeight;
-    const cropSize = stageSize / zoom;
-    const sx = Math.max(0, Math.min(-imgX / zoom, iw - cropSize));
-    const sy = Math.max(0, Math.min(-imgY / zoom, ih - cropSize));
+    const { sx, sy, cropSize } = getCropSourceRect(img, zoom, imgX, imgY);
     const canvas = canvasRef.current;
     canvas.width = 72;
     canvas.height = 72;
@@ -493,7 +547,7 @@ function ProfileSettings() {
 
   const handleUsernameChange = (val: string) => {
     setUsername(val);
-    setSuccess(false);
+    dismissSuccess();
     setProfileError('');
     if (val && !/^[a-zA-Z0-9_]{3,20}$/.test(val)) {
       setUsernameError('3-20 characters (letters, numbers, underscores, no spaces)');
@@ -504,7 +558,8 @@ function ProfileSettings() {
 
   const handleEmailChange = (val: string) => {
     setEmail(val);
-    setSuccess(false);
+    emailDirtyRef.current = true;
+    dismissSuccess();
     setProfileError('');
     setEmailError(validateEmailInput(val));
   };
@@ -513,8 +568,13 @@ function ProfileSettings() {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
+    reader.onerror = () => setProfileError('Could not read that image. Try another photo.');
     reader.onload = () => {
       const result = reader.result;
+      if (typeof result !== 'string') {
+        setProfileError('Could not read that image. Try another photo.');
+        return;
+      }
       const img = new Image();
       img.onload = () => {
         imgRef.current = img;
@@ -524,11 +584,16 @@ function ProfileSettings() {
         setZoom(initialZoom);
         setImgX((img.naturalWidth * initialZoom - CROP_SIZE) / -2);
         setImgY((img.naturalHeight * initialZoom - CROP_SIZE) / -2);
-        setCropSrc(typeof result === 'string' ? result : null);
-        setSuccess(false);
+        setCropSrc(result);
+        dismissSuccess();
         setProfileError('');
       };
-      img.src = result as string;
+      img.onerror = () => {
+        imgRef.current = null;
+        setCropSrc(null);
+        setProfileError('Could not load that image. Try another photo.');
+      };
+      img.src = result;
     };
     reader.readAsDataURL(file);
     e.target.value = '';
@@ -542,8 +607,16 @@ function ProfileSettings() {
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragging) return;
-    setImgX(dragRef.current.imgX + e.clientX - dragRef.current.startX);
-    setImgY(dragRef.current.imgY + e.clientY - dragRef.current.startY);
+    const img = imgRef.current;
+    if (!img) return;
+    const next = clampCropPosition(
+      img,
+      zoom,
+      dragRef.current.imgX + e.clientX - dragRef.current.startX,
+      dragRef.current.imgY + e.clientY - dragRef.current.startY,
+    );
+    setImgX(next.x);
+    setImgY(next.y);
   };
 
   const handlePointerUp = () => {
@@ -560,9 +633,15 @@ function ProfileSettings() {
     const centerY = CROP_SIZE / 2 - imgY;
     const relX = centerX / oldWidth;
     const relY = centerY / oldHeight;
+    const next = clampCropPosition(
+      img,
+      nextZoom,
+      CROP_SIZE / 2 - relX * img.naturalWidth * nextZoom,
+      CROP_SIZE / 2 - relY * img.naturalHeight * nextZoom,
+    );
     setZoom(nextZoom);
-    setImgX(CROP_SIZE / 2 - relX * img.naturalWidth * nextZoom);
-    setImgY(CROP_SIZE / 2 - relY * img.naturalHeight * nextZoom);
+    setImgX(next.x);
+    setImgY(next.y);
   };
 
   const cancelCrop = () => {
@@ -573,9 +652,7 @@ function ProfileSettings() {
   const applyCrop = () => {
     const img = imgRef.current;
     if (!cropSrc || !img) return;
-    const cropSize = CROP_SIZE / zoom;
-    const sx = Math.max(0, Math.min(-imgX / zoom, img.naturalWidth - cropSize));
-    const sy = Math.max(0, Math.min(-imgY / zoom, img.naturalHeight - cropSize));
+    const { sx, sy, cropSize } = getCropSourceRect(img, zoom, imgX, imgY);
     const canvas = document.createElement('canvas');
     canvas.width = 240;
     canvas.height = 240;
@@ -584,7 +661,7 @@ function ProfileSettings() {
     ctx.drawImage(img, sx, sy, cropSize, cropSize, 0, 0, 240, 240);
     setAvatar(canvas.toDataURL('image/jpeg', 0.8));
     setCropSrc(null);
-    setSuccess(false);
+    dismissSuccess();
     setProfileError('');
   };
 
@@ -597,22 +674,41 @@ function ProfileSettings() {
       return;
     }
     if (!socket || saving || usernameError || emailError || !cleanUsername) return;
+    clearPendingProfileRequest();
+    if (successTimerRef.current !== null) {
+      window.clearTimeout(successTimerRef.current);
+      successTimerRef.current = null;
+    }
     setSaving(true);
     setSuccess(false);
     setProfileError('');
-    socket.emit('profile:update', { username: cleanUsername, avatar, email: cleanEmail });
-    socket.once('profile:updateResult', (result: { success?: boolean; error?: string; username?: string }) => {
+    const handleResult = (result: ProfileUpdateResult) => {
+      clearPendingProfileRequest();
       setSaving(false);
-      if (result.error) {
-        setProfileError(result.error);
+      if (!result || result.success === false || result.error) {
+        setProfileError(result?.error || 'Could not update profile. Please try again.');
         return;
       }
       const savedUsername = result.username || cleanUsername;
+      const savedEmail = typeof result.email === 'string' ? result.email : cleanEmail;
       setUsername(savedUsername);
-      updateUser({ username: savedUsername, avatar });
+      setEmail(savedEmail);
+      emailDirtyRef.current = false;
+      updateUser({ username: savedUsername, avatar, email: savedEmail });
       setSuccess(true);
-      window.setTimeout(() => setSuccess(false), 3000);
-    });
+      successTimerRef.current = window.setTimeout(() => {
+        successTimerRef.current = null;
+        setSuccess(false);
+      }, 3000);
+    };
+    pendingProfileResultRef.current = handleResult;
+    socket.on('profile:updateResult', handleResult);
+    pendingProfileTimeoutRef.current = window.setTimeout(() => {
+      clearPendingProfileRequest();
+      setSaving(false);
+      setProfileError('Profile update timed out. Please try again.');
+    }, 15000);
+    socket.emit('profile:update', { username: cleanUsername, avatar, email: cleanEmail });
   };
 
   return (
@@ -660,7 +756,7 @@ function ProfileSettings() {
       </Section>
 
       {cropSrc && (
-        <CropOverlay onClick={e => e.stopPropagation()}>
+        <CropOverlay role="dialog" aria-modal="true" aria-label="Crop profile photo" onClick={e => e.stopPropagation()}>
           <CropHint>Drag to position your photo</CropHint>
           <CropStage
             onPointerDown={handlePointerDown}
