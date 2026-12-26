@@ -2,11 +2,10 @@
   <img src="client/public/icon-192-v2.png" width="96" height="96" alt="Echoza logo" />
 </p>
 
-<h1 align="center">Echoza<br /><sub>Friends, not phones</sub></h1>
+<h1 align="center">Echoza<br /><sub><sub>Friends, not phones</sub></sub></h1>
 
 <p align="center">
-  <a href="https://www.oracle.com/cloud/"><img src="docs/oracle-cloud-logo.svg" alt="Oracle Cloud logo" width="64" height="40" /></a><br />
-  <sub>Powered by Oracle Cloud</sub>
+  <sub>Powered by <a href="https://www.oracle.com/cloud/"><img src="docs/oracle-cloud-logo.svg" alt="Oracle Cloud logo" width="16" height="10" /></a> Oracle Cloud</sub>
 </p>
 
 <p align="center">
