@@ -4,6 +4,7 @@
 
 <h1 align="center">Echoza</h1>
 
+<!-- Oracle Cloud logo source: https://commons.wikimedia.org/wiki/File:Oracle_cloud.png -->
 <p align="center">
   <a href="https://www.oracle.com/cloud/"><img src="docs/oracle-cloud-logo.png" alt="Oracle Cloud logo" width="132" /></a><br />
   <sub>Powered by Oracle Cloud</sub>
