@@ -151,7 +151,7 @@ export default function PwaGuide() {
       <Sheet onClick={e => e.stopPropagation()}>
         <Handle />
         <Title>Add Echoza to Home Screen</Title>
-        <Subtitle>Install Echoza on your iPhone for the best experience — faster loading, push notifications, and full-screen chat.</Subtitle>
+        <Subtitle>Install Echoza on your iPhone for the best experience. Faster loading, push notifications, and full-screen chat.</Subtitle>
 
         <Step>
           <StepIconBox><ShareIcon /></StepIconBox>

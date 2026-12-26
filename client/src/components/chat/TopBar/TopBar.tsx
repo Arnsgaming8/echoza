@@ -1,7 +1,8 @@
 import styled from 'styled-components';
-import { Avatar, StatusDot } from '../../common';
+import { Avatar, StatusDot, MarqueeText, VerifiedBadge, LogoMark } from '../../common';
 import { FiPhone, FiVideo, FiUsers, FiMenu } from 'react-icons/fi';
 import { useSocket } from '../../../contexts/SocketContext';
+import { isChristmasSeason } from '../../ChristmasTheme/christmasSeason';
 
 interface Contact {
   id: string;
@@ -22,11 +23,7 @@ interface TopBarProps {
   conversation: Conversation | null;
   onAudioCall: () => void;
   onVideoCall: () => void;
-  onToggleSidebar?: () => void;
-}
-
-function isChristmas(date = new Date()): boolean {
-  return date.getMonth() === 11 && date.getDate() < 26;
+  onToggleSidebar: () => void;
 }
 
 const Wrapper = styled.header<{ $christmas?: boolean }>`
@@ -116,11 +113,14 @@ const LogoImg = styled.img`
 `;
 
 const Logo = styled.span`
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-family: ${({ theme }) => theme.font.display};
   font-size: 22px;
   font-weight: 400;
   color: ${({ theme }) => theme.colors.text.primary};
-  letter-spacing: 0.5px;
+  letter-spacing: 0.8px;
 `;
 
 const ContactInfo = styled.div`
@@ -128,7 +128,7 @@ const ContactInfo = styled.div`
   align-items: center;
   gap: ${({ theme }) => theme.spacing.sm};
   padding-left: ${({ theme }) => theme.spacing.md};
-  border-left: 1.5px solid ${({ theme }) => theme.colors.border}55;
+  border-left: 1.5px solid ${({ theme }) => theme.colors.border};
   min-width: 0;
   overflow: hidden;
 
@@ -147,7 +147,8 @@ const GroupIconBig = styled.div`
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  background: ${({ theme }) => theme.colors.bg.hover};
+  border: 1.5px solid ${({ theme }) => theme.colors.border};
+  background: ${({ theme }) => theme.colors.bg.card};
   display: flex;
   align-items: center;
   justify-content: center;
@@ -157,14 +158,21 @@ const GroupIconBig = styled.div`
 `;
 
 const ContactName = styled.span`
+  display: flex;
+  align-items: center;
   font-size: ${({ theme }) => theme.font.size.md};
   font-weight: ${({ theme }) => theme.font.weight.semibold};
   color: ${({ theme }) => theme.colors.text.primary};
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
   min-width: 0;
   max-width: 140px;
+
+  & > span:first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+  }
 
   @media (min-width: 769px) {
     max-width: 200px;
@@ -177,12 +185,15 @@ const ContactName = styled.span`
 
 const StatusLabel = styled.span<{ $inCall?: boolean }>`
   font-size: ${({ theme }) => theme.font.size.xs};
-  color: ${({ $inCall, theme }) => ($inCall ? '#FF9F0A' : theme.colors.text.secondary)};
+  color: ${({ $inCall, theme }) =>
+    $inCall ? '#FF9F0A' : theme.colors.text.secondary};
+  white-space: nowrap;
 `;
 
 const MemberCount = styled.span`
   font-size: ${({ theme }) => theme.font.size.xs};
   color: ${({ theme }) => theme.colors.text.secondary};
+  white-space: nowrap;
 `;
 
 const Right = styled.div`
@@ -196,30 +207,35 @@ const Right = styled.div`
   }
 `;
 
-const IconBtn = styled.button<{ $active?: boolean }>`
+const IconBtn = styled.button<{ $active?: boolean; $hideOnMobile?: boolean }>`
   width: 36px;
   height: 36px;
   display: flex;
   align-items: center;
   justify-content: center;
   border-radius: ${({ theme }) => theme.radius.sm};
+  border: 1.5px solid transparent;
   background: ${({ $active, theme }) =>
     $active ? theme.colors.primary.echoBlue : 'transparent'};
-  color: ${({ $active }) => ($active ? 'white' : 'inherit')};
+  color: ${({ $active, theme }) =>
+    $active ? theme.colors.primary.softWhite : theme.colors.text.secondary};
   font-size: 18px;
   transition: all ${({ theme }) => theme.transition};
   flex-shrink: 0;
 
   &:hover {
+    border-color: ${({ theme }) => theme.colors.border};
     background: ${({ $active, theme }) =>
       $active ? theme.colors.primary.echoBlue : theme.colors.bg.hover};
-    color: ${({ $active }) => ($active ? 'white' : 'inherit')};
+    color: ${({ $active, theme }) =>
+      $active ? theme.colors.primary.softWhite : theme.colors.text.primary};
   }
 
   @media (max-width: 768px) {
-    width: 32px;
-    height: 32px;
-    font-size: 16px;
+    width: 42px;
+    height: 42px;
+    font-size: 24px;
+    display: ${({ $hideOnMobile }) => ($hideOnMobile ? 'none' : 'flex')};
   }
 `;
 
@@ -227,16 +243,18 @@ export default function TopBar({ conversation, onAudioCall, onVideoCall, onToggl
   const { onlineUsers, inCallUsers } = useSocket();
   const contactOnline = conversation?.contact ? onlineUsers.includes(conversation.contact.id) : false;
   const contactInCall = conversation?.contact ? inCallUsers.includes(conversation.contact.id) : false;
+
   const showCallButtons = !!conversation;
+  const christmasSeason = isChristmasSeason();
 
   return (
-    <Wrapper $christmas={isChristmas()}>
+    <Wrapper $christmas={christmasSeason}>
       <Left>
         <Hamburger onClick={onToggleSidebar} title="Toggle sidebar">
           <FiMenu />
         </Hamburger>
         <LogoWrapper>
-          <LogoImg src="/echoza-logo.svg" alt="Echoza" />
+          <LogoMark size={28} />
           <Logo>Echoza</Logo>
         </LogoWrapper>
         {conversation && (
@@ -256,7 +274,8 @@ export default function TopBar({ conversation, onAudioCall, onVideoCall, onToggl
             )}
             <div style={{ minWidth: 0, overflow: 'hidden' }}>
               <ContactName>
-                {conversation.isGroup ? conversation.groupName : conversation.contact?.username}
+                <MarqueeText text={conversation.isGroup ? conversation.groupName : conversation.contact?.username} />
+                {!conversation.isGroup && <VerifiedBadge username={conversation.contact?.username} />}
               </ContactName>
               {conversation.isGroup ? (
                 <MemberCount>{conversation.members?.length || 0} members</MemberCount>

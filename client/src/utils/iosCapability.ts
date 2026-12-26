@@ -49,9 +49,12 @@ export function canIOSReceivePush(): boolean {
 
 export function canMakeWebRTCCall(): boolean {
   if (typeof window === 'undefined') return false;
-  
-  
-  
-  if (isIOS() && !isIOSStandalone()) return false;
+  if (typeof RTCPeerConnection === 'undefined') return false;
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') return false;
   return true;
+}
+
+
+export function shouldSuggestIOSInstall(): boolean {
+  return isIOS() && !isIOSStandalone();
 }

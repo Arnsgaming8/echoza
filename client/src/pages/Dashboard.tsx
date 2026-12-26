@@ -7,23 +7,26 @@ import ChatInput from '../components/chat/ChatInput/ChatInput';
 import TypingIndicator from '../components/chat/TypingIndicator/TypingIndicator';
 import AudioCallUI from '../components/call/AudioCallUI/AudioCallUI';
 import VideoCallUI from '../components/call/VideoCallUI/VideoCallUI';
+import GroupCallUI from '../components/call/GroupCallUI/GroupCallUI';
 import IncomingCall from '../components/call/IncomingCall/IncomingCall';
-import GroupCallModal from '../components/call/GroupCallModal/GroupCallModal';
 import ConversationModal from '../components/chat/ConversationModal';
+import ProfileEditModal from '../components/chat/ProfileEditModal';
 import SettingsModal from '../components/chat/SettingsModal';
 import PwaGuide from '../components/onboarding/PwaGuide';
 import InstallBanner from '../components/onboarding/InstallBanner';
 import PermissionOnboarding from '../components/onboarding/PermissionOnboarding';
-import { useSocket, setCallActive } from '../contexts/SocketContext';
+import { ChristmasGreeting, Snowfall } from '../components/ChristmasTheme/ChristmasTheme';
+import { isChristmasSeason } from '../components/ChristmasTheme/christmasSeason';
+import { setCallActive as setPresenceCallActive, useSocket } from '../contexts/SocketContext';
 import { useAuth } from '../contexts/AuthContext';
 
-import { FiMessageSquare, FiChevronDown } from 'react-icons/fi';
+import { FiMessageSquare, FiArrowDown, FiMenu } from 'react-icons/fi';
 import { apiUrl } from '../utils/api';
 import { formatMessagePreview } from '../utils/messageText';
+import { decideIncomingOffer } from '../utils/callGuard';
 import { addToOutbox, loadOutbox, removeFromOutbox } from '../utils/messageOutbox';
-import { canIOSReceivePush, isIOS } from '../utils/iosCapability';
+import { canMakeWebRTCCall, canIOSReceivePush, shouldSuggestIOSInstall } from '../utils/iosCapability';
 import { getDeviceId } from '../utils/deviceId';
-import type { GroupCallMember } from '../utils/useGroupCall';
 
 
 
@@ -83,6 +86,11 @@ const pulse = keyframes`
   50% { opacity: 1; }
 `;
 
+const fill = keyframes`
+  from { width: 0%; }
+  to { width: 100%; }
+`;
+
 const Wrapper = styled.div`
   display: flex;
   height: 100dvh;
@@ -101,19 +109,29 @@ const LoadingOverlay = styled.div`
   z-index: 9999;
 `;
 
-const LoadingLogo = styled.img`
-  width: 48px;
-  height: 48px;
-  animation: ${spin} 1s linear infinite;
+const LoadingMark = styled.div`
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: ${({ theme }) => theme.colors.primary.echoBlue};
+  border: 1.5px solid ${({ theme }) => theme.colors.border};
+  border-radius: ${({ theme }) => theme.radius.sm};
+  box-shadow: ${({ theme }) => theme.shadow.sm};
+  color: ${({ theme }) => theme.colors.primary.softWhite};
+  font-family: ${({ theme }) => theme.font.display};
+  font-size: 26px;
+  line-height: 1;
 `;
 
 const LoadingSpinner = styled.div`
-  width: 40px;
-  height: 40px;
-  border: 3px solid ${({ theme }) => theme.colors.border};
+  width: 32px;
+  height: 32px;
+  border: 2px solid ${({ theme }) => theme.colors.border}33;
   border-top-color: ${({ theme }) => theme.colors.primary.echoBlue};
-  border-radius: 50%;
-  animation: ${spin} 0.8s linear infinite;
+  border-radius: 2px;
+  animation: ${spin} 0.9s linear infinite;
 `;
 
 const LoadingText = styled.p`
@@ -133,12 +151,12 @@ const Main = styled.div`
 `;
 
 const ChatArea = styled.div`
-  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   padding-bottom: 22px;
+  position: relative;
 `;
 
 const MessagesContainer = styled.div`
@@ -149,6 +167,41 @@ const MessagesContainer = styled.div`
   display: flex;
   flex-direction: column;
   gap: 2px;
+`;
+
+const ScrollDownBtn = styled.button<{ $show: boolean }>`
+  position: absolute;
+  left: calc(50% - 20px);
+  bottom: 82px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: none;
+  background: ${({ theme }) => theme.colors.primary.echoBlue};
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  opacity: ${({ $show }) => ($show ? 1 : 0)};
+  pointer-events: ${({ $show }) => ($show ? 'auto' : 'none')};
+  transform: ${({ $show }) => ($show ? 'translateY(0)' : 'translateY(10px)')};
+  transition: all 0.2s ease;
+  z-index: 5;
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      background: ${({ theme }) => theme.colors.secondary.mintGlow};
+      color: ${({ theme }) => theme.colors.text.primary};
+      transform: ${({ $show }) => ($show ? 'translateY(0) scale(1.05)' : 'translateY(10px)')};
+    }
+  }
+
+  &:active {
+    transform: ${({ $show }) => ($show ? 'translateY(0) scale(0.95)' : 'translateY(10px)')};
+  }
 `;
 
 const DateSeparator = styled.div`
@@ -190,28 +243,36 @@ const EmptyChat = styled.div`
   animation: fadeIn 0.4s ease;
 `;
 
-const MessagesEnd = styled.div`
-  height: 8px;
-`;
-
-const ScrollToBottomButton = styled.button`
-  position: absolute;
-  right: 22px;
-  bottom: 96px;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  border: 1px solid ${({ theme }) => theme.colors.border};
-  background: ${({ theme }) => theme.colors.bg.card};
-  color: ${({ theme }) => theme.colors.text.primary};
+const MessagesLoading = styled.div`
+  flex: 1;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
-  z-index: 15;
-  transition: transform 0.15s ease;
-  &:hover { transform: translateY(-1px); }
+  gap: 16px;
+`;
+
+const MessagesBarTrack = styled.div`
+  width: 168px;
+  height: 12px;
+  padding: 2px;
+  border: 2px solid ${({ theme }) => theme.colors.border};
+  border-radius: ${({ theme }) => theme.radius.pill};
+  background: ${({ theme }) => theme.colors.bg.input};
+  box-shadow: ${({ theme }) => theme.shadow.sm};
+  overflow: hidden;
+`;
+
+const MessagesBarFill = styled.div`
+  height: 100%;
+  width: 0%;
+  border-radius: ${({ theme }) => theme.radius.pill};
+  background: ${({ theme }) => theme.colors.primary.echoBlue};
+  animation: ${fill} 0.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+`;
+
+const MessagesEnd = styled.div`
+  height: 8px;
 `;
 
 const Footer = styled.footer`
@@ -225,6 +286,35 @@ const Footer = styled.footer`
   color: ${({ theme }) => theme.colors.secondary.warmGray};
   background: ${({ theme }) => theme.colors.bg.main};
   z-index: 5;
+`;
+
+const CallEndedToast = styled.div`
+  position: fixed;
+  bottom: 28px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: ${({ theme }) => theme.colors.bg.card};
+  color: ${({ theme }) => theme.colors.text.primary};
+  border: 1px solid ${({ theme }) => theme.colors.bg.hover};
+  border-radius: ${({ theme }) => theme.radius.lg};
+  box-shadow: ${({ theme }) => theme.shadow.lg};
+  padding: 10px 18px;
+  font-family: 'Chillax', sans-serif;
+  font-size: 14px;
+  font-weight: 500;
+  z-index: 1200;
+  animation: toastIn 0.25s ease;
+
+  @keyframes toastIn {
+    from {
+      opacity: 0;
+      transform: translateX(-50%) translateY(12px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  }
 `;
 
 const InactivityBanner = styled.div`
@@ -265,20 +355,6 @@ const InactivityBannerDismiss = styled.button`
 `;
 
 
-const CallEndedToast = styled.div`
-  position: fixed;
-  bottom: 84px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: rgba(30, 30, 30, 0.92);
-  color: #fff;
-  padding: 10px 18px;
-  border-radius: 999px;
-  font-size: 13px;
-  z-index: 1200;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
-`;
-
 function dedupeConversations(list: any[]): Conversation[] {
   if (!Array.isArray(list)) return [];
   const seen = new Set<string>();
@@ -304,41 +380,49 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
   return output;
 }
 
-async function probePushSubscription(subscription: PushSubscription): Promise<boolean> {
+
+
+
+async function verifySubscriptionAlive(sub: PushSubscription): Promise<boolean> {
   return new Promise((resolve) => {
-    let nonce: string | null = null;
-    let acked: string | null = null;
-    let settled = false;
-    const finish = (alive: boolean) => {
-      if (settled) return;
-      settled = true;
+    let returnedNonce: string | null = null;
+    let receivedNonce: string | null = null;
+    let finished = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = (ok: boolean) => {
+      if (finished) return;
+      finished = true;
       if (timer) clearTimeout(timer);
       navigator.serviceWorker.removeEventListener('message', onMessage);
-      resolve(alive);
+      resolve(ok);
     };
-    const onMessage = (event: MessageEvent) => {
-      const data = event.data;
-      if (data && data.type === 'push-probe-ack' && typeof data.nonce === 'string') {
-        acked = data.nonce;
-        if (nonce && acked === nonce) finish(true);
+
+    const onMessage = (e: MessageEvent) => {
+      const d = e.data;
+      if (d && d.type === 'push-probe-ack' && typeof d.nonce === 'string') {
+        receivedNonce = d.nonce;
+        console.log('[Echoza-push] SW acked probe nonce=', d.nonce.slice(0, 8) + '...');
+        if (returnedNonce && receivedNonce === returnedNonce) finish(true);
       }
     };
-    const timer = setTimeout(() => finish(true), 4000);
+
+    timer = setTimeout(() => finish(true), 4000);
     navigator.serviceWorker.addEventListener('message', onMessage);
+
     fetch(apiUrl('/api/push/probe'), {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ endpoint: subscription.endpoint }),
+      body: JSON.stringify({ endpoint: sub.endpoint }),
     })
-      .then((res) => res.json().catch(() => null))
-      .then((data) => {
-        if (settled) return;
-        if (!data) { finish(true); return; }
-        if (data.gone) { finish(false); return; }
-        if (typeof data.nonce === 'string') {
-          nonce = data.nonce;
-          if (acked === nonce) finish(true);
+      .then((r) => r.json().catch(() => null))
+      .then((d) => {
+        if (!d) { finish(true); return; }
+        if (d.gone) { finish(false); return; }
+        if (typeof d.nonce === 'string') {
+          returnedNonce = d.nonce;
+          if (receivedNonce === returnedNonce) finish(true);
         } else {
           finish(true);
         }
@@ -347,32 +431,12 @@ async function probePushSubscription(subscription: PushSubscription): Promise<bo
   });
 }
 
-function decideIncomingCall(
-  state: { inGroupCall: boolean; callUiActive: boolean; currentCallerId: string | null; acceptedCallerId: string | null },
-  from: string,
-): 'show' | 'ignore' | 'decline' {
-  if (state.inGroupCall) return 'ignore';
-  if (state.callUiActive) return state.currentCallerId === from ? 'ignore' : 'decline';
-  if (state.acceptedCallerId && state.acceptedCallerId !== from) return 'ignore';
-  return 'show';
-}
-
-function browserSupportsCalls(): boolean {
-  return typeof window !== 'undefined' && typeof RTCPeerConnection !== 'undefined' && !!navigator.mediaDevices?.getUserMedia;
-}
-
-function confirmIosCall(): boolean {
-  if (!isIOS()) return true;
-  try {
-    if (localStorage.getItem('echoza-ios-call-nudge') === '1') return true;
-    localStorage.setItem('echoza-ios-call-nudge', '1');
-  } catch {}
-  return window.confirm('Installing Echoza makes calls and notifications more reliable. Tap OK to keep calling in Safari, or Cancel to add Echoza to your Home Screen first (Share → Add to Home Screen).');
-}
-
 export default function Dashboard() {
   const { socket, onlineUsers, connected } = useSocket();
-  const { user } = useAuth();
+  const { user, updateUser } = useAuth();
+  const christmasSeason = isChristmasSeason();
+  const updateUserRef = useRef(updateUser);
+  updateUserRef.current = updateUser;
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const conversationsRef = useRef(conversations);
@@ -381,9 +445,10 @@ export default function Dashboard() {
   const [activeChat, setActiveChat] = useState<string | null>(null);
   const [activeConv, setActiveConv] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [messagesLoading, setMessagesLoading] = useState(false);
+  const messagesLoadingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [typingUsers, setTypingUsers] = useState<Set<string>>(new Set());
-  const [typingNames, setTypingNames] = useState<Record<string, string>>({});
-  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [typingNames, setTypingNames] = useState<Map<string, string>>(new Map());
   const [callContact, setCallContact] = useState<Contact | null>(null);
   const [showAudioCall, setShowAudioCall] = useState(false);
   const [showVideoCall, setShowVideoCall] = useState(false);
@@ -392,7 +457,29 @@ export default function Dashboard() {
     type: 'audio' | 'video';
     sdp: string;
   } | null>(null);
+  const incomingCallRef = useRef(incomingCall);
+  incomingCallRef.current = incomingCall;
   const [incomingCandidates, setIncomingCandidates] = useState<RTCIceCandidateInit[]>([]);
+  const [callEndedToast, setCallEndedToast] = useState(false);
+  useEffect(() => {
+    if (!callEndedToast) return;
+    const t = setTimeout(() => setCallEndedToast(false), 3500);
+    return () => clearTimeout(t);
+  }, [callEndedToast]);
+  const earlyIceCandidatesRef = useRef<Record<string, RTCIceCandidateInit[]>>({});
+  const earlyIceCleanupTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const acceptedCallIdRef = useRef<string | null>(null);
+  const [showGroupCall, setShowGroupCall] = useState(false);
+  const [groupCallConfig, setGroupCallConfig] = useState<{
+    groupId: string;
+    groupName: string;
+    members: { id: string; username: string; avatar: string }[];
+    direction: 'outgoing' | 'incoming';
+    initiatorId?: string;
+    initialSdp?: string;
+  } | null>(null);
+  const [groupCallType, setGroupCallType] = useState<'audio' | 'video'>('video');
+  const [groupInitialCandidates, setGroupInitialCandidates] = useState<RTCIceCandidateInit[]>([]);
   const [incomingGroupCall, setIncomingGroupCall] = useState<{
     groupId: string;
     groupName: string;
@@ -400,18 +487,11 @@ export default function Dashboard() {
     type: 'audio' | 'video';
     sdp: string;
   } | null>(null);
-  const [groupCall, setGroupCall] = useState<{
-    groupId: string;
-    groupName: string;
-    members: GroupCallMember[];
-    direction: 'outgoing' | 'incoming';
-    initiatorId?: string;
-    initialSdp?: string;
-  } | null>(null);
-  const [groupCallType, setGroupCallType] = useState<'audio' | 'video'>('video');
-  const [groupCallCandidates, setGroupCallCandidates] = useState<RTCIceCandidateInit[]>([]);
-  const [callEndedNotice, setCallEndedNotice] = useState(false);
+  const incomingGroupCallRef = useRef(incomingGroupCall);
+  incomingGroupCallRef.current = incomingGroupCall;
+  const inGroupCallRef = useRef(false);
   const [showNewChat, setShowNewChat] = useState(false);
+  const [showProfileEdit, setShowProfileEdit] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showSidebar, setShowSidebar] = useState(false);
   const [showInactivityBanner, setShowInactivityBanner] = useState(() => {
@@ -429,6 +509,7 @@ export default function Dashboard() {
   });
   const [deleteMode, setDeleteMode] = useState(false);
   const [selectedMessages, setSelectedMessages] = useState<Set<string>>(new Set());
+  const [showScrollDown, setShowScrollDown] = useState(false);
   const appReadyDispatchedRef = useRef(false);
 
   const forceScrollNext = useRef(false);
@@ -448,22 +529,34 @@ export default function Dashboard() {
   showVideoCallRef.current = showVideoCall;
   const callContactRef = useRef(callContact);
   callContactRef.current = callContact;
-  const incomingCallRef = useRef(incomingCall);
-  incomingCallRef.current = incomingCall;
-  const incomingGroupCallRef = useRef(incomingGroupCall);
-  incomingGroupCallRef.current = incomingGroupCall;
-  const acceptedCallerIdRef = useRef<string | null>(null);
-  const groupCallActiveRef = useRef(false);
-  const pendingCandidatesRef = useRef<Record<string, RTCIceCandidateInit[]>>({});
-  const pendingCandidateTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
-  const acceptIncomingCallRef = useRef<() => void>(() => {});
+
+  const autoAcceptCall = useCallback((caller: { id: string; username: string; avatar: string }, type: 'audio' | 'video', sdp: string, candidates: RTCIceCandidateInit[]) => {
+    if (showAudioCallRef.current || showVideoCallRef.current || inGroupCallRef.current) return false;
+    if (incomingCallRef.current && incomingCallRef.current.caller.id !== caller.id) return false;
+    acceptedCallIdRef.current = caller.id;
+    setCallContact(caller);
+    setIncomingSdp(sdp || undefined);
+    earlyIceCandidatesRef.current[caller.id] = (candidates || []).filter(c => c && typeof c.candidate === 'string' && c.candidate);
+    setIncomingCandidates(earlyIceCandidatesRef.current[caller.id]);
+    incomingCallRef.current = null;
+    setPresenceCallActive(true);
+    if (type === 'video') {
+      setShowVideoCall(true);
+    } else {
+      setShowAudioCall(true);
+    }
+    setIncomingCall(null);
+    return true;
+  }, []);
 
   const notify = useCallback((title: string, body: string, tag?: string, data?: any) => {
-    const opts = { body, icon: '/icon-192-v2.png', tag, data: data || {} };
+    const opts = { body, icon: '/icon-192.png', tag, data: data || {} };
     
-    if (navigator.serviceWorker.controller) {
+    if (navigator.serviceWorker?.controller) {
       navigator.serviceWorker.controller.postMessage({ type: 'show-notification', title, ...opts });
-    } else if ('serviceWorker' in navigator) {
+      return;
+    }
+    if ('serviceWorker' in navigator) {
       navigator.serviceWorker.ready.then(reg => {
         if (navigator.serviceWorker.controller) {
           navigator.serviceWorker.controller.postMessage({ type: 'show-notification', title, ...opts });
@@ -471,8 +564,8 @@ export default function Dashboard() {
           reg.showNotification(title, opts);
         }
       });
+      return;
     }
-    
     if ('Notification' in window && Notification.permission === 'granted') {
       try { new Notification(title, opts); } catch {}
     }
@@ -493,56 +586,36 @@ export default function Dashboard() {
   
   
   
-  const [subscribeNonce, setSubscribeNonce] = useState(0);
-
-  useEffect(() => {
+  const [subscribeNonce, setSubscribeNonce] = useState(0);  useEffect(() => {
     if (!user?.id) return;
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
     if (!canIOSReceivePush()) return;
-    
-    
-    
-    
-    if (typeof Notification !== 'undefined' && Notification.permission !== 'granted') return;
 
-    
-    
-    
-    
-    
-    
-    
-    
+    if (typeof Notification !== 'undefined' && Notification.permission !== 'granted') {
+      return;
+    }
+
     const snapshotUserId = user.id;
 
     let cancelled = false;
     (async () => {
       try {
-        
-        
-        
-        
-        
         const vapidRes = await fetch(apiUrl('/api/push/vapid-public-key'));
         if (!vapidRes.ok || cancelled) return;
         const { publicKey } = await vapidRes.json();
         if (!publicKey || cancelled) return;
-
-        let readyTimer: ReturnType<typeof setTimeout> | undefined;
-        let reg: ServiceWorkerRegistration;
-        try {
-          reg = await Promise.race([
-            navigator.serviceWorker.ready,
-            new Promise<never>((_, reject) => {
-              readyTimer = setTimeout(() => reject(new Error('serviceWorker.ready timed out')), 20000);
-            }),
-          ]);
-        } finally {
-          if (readyTimer) clearTimeout(readyTimer);
-        }
+        let readyTimer: ReturnType<typeof setTimeout> | null = null;
+        const reg = await Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise<never>((_, reject) => {
+            readyTimer = setTimeout(() => reject(new Error('serviceWorker.ready timed out (no active SW)')), 20000);
+          }),
+        ]);
+        if (readyTimer) clearTimeout(readyTimer);
         if (cancelled) return;
 
         let sub = await reg.pushManager.getSubscription().catch(() => null);
+        console.log('[Echoza-push] getSubscription =>', sub ? sub.endpoint.slice(0, 60) + '...' : 'NONE');
         if (sub) {
           const currentKey = urlBase64ToUint8Array(publicKey);
           const subKey = sub.options?.applicationServerKey as ArrayBuffer | Uint8Array | undefined;
@@ -552,32 +625,37 @@ export default function Dashboard() {
               ? new Uint8Array(subKey)
               : null;
           let needsNewSub = false;
-          if (subKeyArr) {
-            if (subKeyArr.length !== currentKey.length) {
-              needsNewSub = true;
-            } else {
-              for (let i = 0; i < currentKey.length; i++) {
-                if (subKeyArr[i] !== currentKey[i]) { needsNewSub = true; break; }
-              }
+          if (subKeyArr && subKeyArr.length === currentKey.length) {
+            let keysMatch = true;
+            for (let i = 0; i < currentKey.length; i++) {
+              if (subKeyArr[i] !== currentKey[i]) { keysMatch = false; break; }
             }
+            needsNewSub = !keysMatch;
+          }
+          if (!subKeyArr) {
+            console.log('[Echoza-push] subscription key unreadable, keeping existing sub (will probe)');
           }
           if (needsNewSub) {
             await sub.unsubscribe().catch(() => {});
             sub = null;
           } else {
-            const alive = await probePushSubscription(sub);
+            console.log('[Echoza-push] probing existing subscription...');
+            const alive = await verifySubscriptionAlive(sub);
+            console.log('[Echoza-push] existing subscription liveness =>', alive ? 'ALIVE' : 'ZOMBIE');
             if (!alive) {
               await sub.unsubscribe().catch(() => {});
               sub = null;
+              if (cancelled) return;
             }
           }
-          if (cancelled) return;
         }
         if (!sub) {
+          console.log('[Echoza-push] fresh subscribe...');
           sub = await reg.pushManager.subscribe({
             userVisibleOnly: true,
             applicationServerKey: urlBase64ToUint8Array(publicKey) as any,
           });
+          console.log('[Echoza-push] fresh subscribe OK:', sub.endpoint.slice(0, 60) + '...');
           if (cancelled) {
             sub.unsubscribe().catch(() => {});
             return;
@@ -598,14 +676,18 @@ export default function Dashboard() {
           const r = await fetch(apiUrl('/api/push/subscribe'), {
             method: 'POST',
             credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+            },
             body: JSON.stringify({ ...sub.toJSON(), deviceId: getDeviceId() }),
           });
           if (r.ok) {
-            await r.json().catch(() => null);
+            const data = await r.json().catch(() => null);
+            console.log('[Echoza-push] POST /api/push/subscribe => true');
             return true;
           }
-          await r.text().catch(() => '');
+          const errBody = await r.text().catch(() => '');
+          console.log('[Echoza-push] POST /api/push/subscribe => false,', r.status, errBody.slice(0, 120));
           return false;
         };
 
@@ -618,12 +700,14 @@ export default function Dashboard() {
               headers: { 'Content-Type': 'application/json' },
               body: '{}',
             });
-            if (refreshRes.ok && !cancelled) {
+            if (refreshRes.ok) {
+              await refreshRes.json().catch(() => null);
               await doSubscribe();
             }
           } catch {}
         }
-      } catch {}
+      } catch {
+      }
     })();
 
     return () => { cancelled = true; };
@@ -665,92 +749,85 @@ export default function Dashboard() {
   
   
   useEffect(() => {
-    if (!user?.id || !canIOSReceivePush()) return;
-    const refresh = () => {
-      if (!document.hidden) setSubscribeNonce(n => n + 1);
+    if (!user?.id) return;
+    if (!canIOSReceivePush()) return;
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        setSubscribeNonce(n => n + 1);
+      }
     };
-    document.addEventListener('visibilitychange', refresh);
-    const id = setInterval(refresh, 1800 * 1000);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const refreshInterval = setInterval(() => {
+      if (!document.hidden) {
+        setSubscribeNonce(n => n + 1);
+      }
+    }, 30 * 60 * 1000);
+
     return () => {
-      document.removeEventListener('visibilitychange', refresh);
-      clearInterval(id);
-    };
-  }, [user?.id]);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      clearInterval(refreshInterval);
+    };  }, [user?.id]);
 
   useEffect(() => {
-    if (!user?.id || !('serviceWorker' in navigator)) return;
-    let active = true;
-    const heartbeat = () => {
-      if (!active) return;
+    if (!user?.id) return;
+    if (!('serviceWorker' in navigator)) return;
+    let alive = true;
+    const ping = () => {
+      if (!alive) return;
       navigator.serviceWorker.ready.then(reg => {
-        if (active && reg.active) reg.active.postMessage({ type: 'heartbeat' });
+        if (reg.active) reg.active.postMessage({ type: 'heartbeat' });
       }).catch(() => {});
     };
-    heartbeat();
-    const id = setInterval(heartbeat, 300 * 1000);
-    return () => {
-      active = false;
-      clearInterval(id);
-    };
+    const id = setInterval(ping, 5 * 60 * 1000);
+    ping();
+    return () => { alive = false; clearInterval(id); };
   }, [user?.id]);
 
   useEffect(() => {
-    if (!('serviceWorker' in navigator)) return;
     const handleSwMessage = (event: MessageEvent) => {
-      const data = event.data;
-      if (!data) return;
-      if (data.type === 'sw-push-received') return;
-      if (data.type === 'navigate-conversation') {
-        const convId = data.conversationId;
+      if (!event.data) return;
+      if (event.data.type === 'sw-push-received') {
+        console.log('[Echoza-push] SW received push, hasData=', event.data.hasData, 'time=', event.data.time);
+        return;
+      }
+      if (event.data.type === 'navigate-conversation') {
+        const convId = event.data.conversationId;
         const conv = conversationsRef.current.find(c => c.id === convId);
         if (conv) handleSelectChatRef.current(convId, conv);
         return;
       }
-      if (data.type === 'incoming-call') {
-        const { callType, callerId, callerUsername } = data;
+      if (event.data.type === 'incoming-call') {
+        const { callType, callerId, callerUsername } = event.data;
         if (!callerId) return;
-        const ringing = incomingCallRef.current;
-        if (ringing && ringing.caller.id === callerId && (callType !== 'video' || ringing.type === 'video')) {
-          acceptIncomingCallRef.current();
+        const live = incomingCallRef.current;
+        if (live && live.caller.id === callerId && (callType === 'video' ? live.type === 'video' : true)) {
+          handleAcceptCallRef.current();
           return;
         }
         fetch(apiUrl('/api/calls/pending'), { credentials: 'same-origin' })
-          .then(res => (res && res.ok ? res.json() : null))
-          .then(pending => {
-            if (!pending || pending.callerId !== callerId || !pending.sdp) {
-              setCallEndedNotice(true);
+          .then(r => (r && r.ok ? r.json() : null))
+          .then(p => {
+            if (!p || p.callerId !== callerId || !p.sdp) {
+              setCallEndedToast(true);
               return;
             }
-            if (showAudioCallRef.current || showVideoCallRef.current || groupCallActiveRef.current || incomingGroupCallRef.current) {
-              setCallEndedNotice(true);
-              return;
-            }
-            const incoming = {
-              caller: {
-                id: pending.callerId,
-                username: pending.callerUsername || callerUsername || 'Caller',
-                avatar: pending.callerAvatar || '',
-              },
-              type: pending.type === 'video' ? 'video' as const : 'audio' as const,
-              sdp: pending.sdp,
-            };
-            pendingCandidatesRef.current[pending.callerId] = Array.isArray(pending.candidates) ? pending.candidates : [];
-            incomingCallRef.current = incoming;
-            setIncomingCall(incoming);
-            setIncomingCandidates(pendingCandidatesRef.current[pending.callerId]);
+            autoAcceptCall(
+              { id: p.callerId, username: p.callerUsername || callerUsername || 'Caller', avatar: p.callerAvatar || '' },
+              (p.type === 'video' ? 'video' : 'audio') as 'audio' | 'video',
+              p.sdp,
+              p.candidates || [],
+            );
           })
           .catch(() => {});
+        return;
       }
     };
     navigator.serviceWorker.addEventListener('message', handleSwMessage);
-    return () => navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
   }, []);
-
-  useEffect(() => {
-    if (!callEndedNotice) return;
-    const timer = setTimeout(() => setCallEndedNotice(false), 3500);
-    return () => clearTimeout(timer);
-  }, [callEndedNotice]);
 
   
   
@@ -791,8 +868,10 @@ export default function Dashboard() {
 
   const joinCallHandledRef = useRef(false);
   useEffect(() => {
-    if (joinCallHandledRef.current || !user?.id) return;
-    const joinCallerId = new URLSearchParams(window.location.search).get('joinCall');
+    if (joinCallHandledRef.current) return;
+    if (!user?.id) return;
+    const params = new URLSearchParams(window.location.search);
+    const joinCallerId = params.get('joinCall');
     if (!joinCallerId) {
       joinCallHandledRef.current = true;
       return;
@@ -800,93 +879,72 @@ export default function Dashboard() {
     joinCallHandledRef.current = true;
     window.history.replaceState({}, '', '/dashboard');
     const startedAt = Date.now();
-    let stopped = false;
+    let settled = false;
     let attempts = 0;
-    const finishWithNotice = () => {
-      if (stopped) return;
-      stopped = true;
-      if (!showAudioCallRef.current && !showVideoCallRef.current && !groupCallActiveRef.current && !incomingGroupCallRef.current) {
-        setCallEndedNotice(true);
+    const finishDead = () => {
+      if (settled) return;
+      settled = true;
+      if (!showAudioCallRef.current && !showVideoCallRef.current && !inGroupCallRef.current) {
+        setCallEndedToast(true);
       }
     };
-    const check = () => {
-      if (stopped) return;
-      if (showAudioCallRef.current || showVideoCallRef.current || groupCallActiveRef.current || incomingGroupCallRef.current) {
-        stopped = true;
-        return;
-      }
+    const tryFetch = () => {
+      if (settled) return;
       attempts++;
       fetch(apiUrl('/api/calls/pending'), { credentials: 'same-origin' })
-        .then(res => (res && res.ok ? res.json() : null))
-        .then(pending => {
-          if (stopped) return;
-          if (showAudioCallRef.current || showVideoCallRef.current || groupCallActiveRef.current || incomingGroupCallRef.current) {
-            stopped = true;
+        .then(r => (r && r.ok ? r.json() : null))
+        .then(p => {
+          if (settled) return;
+          if (showAudioCallRef.current || showVideoCallRef.current || inGroupCallRef.current) {
+            settled = true;
             return;
           }
-          if (pending && pending.callerId === joinCallerId && pending.sdp) {
-            if (pending.ts && Date.now() - pending.ts > 60000) {
-              finishWithNotice();
+          if (p && p.callerId === joinCallerId && p.sdp) {
+            if (Date.now() - (p.ts || 0) > 60000) {
+              finishDead();
               return;
             }
-            stopped = true;
-            const incoming = {
-              caller: {
-                id: pending.callerId,
-                username: pending.callerUsername || 'Caller',
-                avatar: pending.callerAvatar || '',
-              },
-              type: pending.type === 'video' ? 'video' as const : 'audio' as const,
-              sdp: pending.sdp,
-            };
-            pendingCandidatesRef.current[pending.callerId] = Array.isArray(pending.candidates) ? pending.candidates : [];
-            incomingCallRef.current = incoming;
-            setIncomingCall(incoming);
-            setIncomingCandidates(pendingCandidatesRef.current[pending.callerId]);
+            settled = true;
+            autoAcceptCall(
+              { id: p.callerId, username: p.callerUsername || 'Caller', avatar: p.callerAvatar || '' },
+              (p.type === 'video' ? 'video' : 'audio') as 'audio' | 'video',
+              p.sdp,
+              p.candidates || [],
+            );
             return;
           }
-          if (pending && pending.callerId !== joinCallerId) {
-            finishWithNotice();
+          if (p && p.callerId !== joinCallerId) {
+            finishDead();
             return;
           }
-          if (pending === null && (attempts >= 2 || Date.now() - startedAt > 4000)) {
-            finishWithNotice();
+          if (p === null && (attempts >= 2 || Date.now() - startedAt > 4000)) {
+            finishDead();
           }
         })
         .catch(() => {
-          if (Date.now() - startedAt > 6000) finishWithNotice();
+          if (Date.now() - startedAt > 6000) finishDead();
         });
     };
-    check();
-    const id = setInterval(() => {
-      if (stopped) {
-        clearInterval(id);
+    tryFetch();
+    const retry = setInterval(() => {
+      if (settled) {
+        clearInterval(retry);
         return;
       }
       if (Date.now() - startedAt > 8000) {
-        clearInterval(id);
-        finishWithNotice();
+        clearInterval(retry);
+        finishDead();
         return;
       }
-      check();
+      tryFetch();
     }, 1200);
-    return () => {
-      stopped = true;
-      clearInterval(id);
-    };
-  }, [user?.id]);
+  }, [user?.id, autoAcceptCall]);
 
 
 
 
 
 
-
-  const handleMessagesScroll = useCallback(() => {
-    const el = messagesContainerRef.current;
-    if (!el) return;
-    setShowScrollToBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 160);
-  }, []);
 
   const scrollToBottom = useCallback((force = false) => {
     setTimeout(() => {
@@ -904,6 +962,31 @@ export default function Dashboard() {
         }
       }
     }, 50);
+  }, []);
+
+  const scrollTickRef = useRef(false);
+
+  const handleMessagesScroll = useCallback(() => {
+    if (scrollTickRef.current) return;
+    scrollTickRef.current = true;
+    requestAnimationFrame(() => {
+      scrollTickRef.current = false;
+      const el = messagesContainerRef.current;
+      if (!el) return;
+      const { scrollTop, scrollHeight, clientHeight } = el;
+      const nearBottom = scrollHeight - scrollTop - clientHeight < 100;
+      setShowScrollDown(!nearBottom);
+    });
+  }, []);
+
+  const scrollDownClick = useCallback(() => {
+    const el = messagesContainerRef.current;
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+    setShowScrollDown(false);
   }, []);
 
   
@@ -944,11 +1027,20 @@ export default function Dashboard() {
     socket.emit('conversations:list');
 
     socket.on('conversations:list', (data: any) => {
-      if (!Array.isArray(data)) return;
+      if (!Array.isArray(data)) {
+        console.error('[Dashboard] conversations:list payload not array, ignoring', data);
+        return;
+      }
       const dataIds = new Set((data as any[]).map((c: any) => c.id));
       const missing = conversationsRef.current.filter(c => !dataIds.has(c.id));
       const merged = missing.length > 0 ? [...(data as any[]), ...missing] : data;
-      setConversations(dedupeConversations(merged));
+      
+      
+      
+      const withActiveCleared = activeChatRef.current
+        ? merged.map((c: any) => c.id === activeChatRef.current ? { ...c, unread: 0 } : c)
+        : merged;
+      setConversations(dedupeConversations(withActiveCleared));
       if (!appReadyDispatchedRef.current) {
         appReadyDispatchedRef.current = true;
         window.dispatchEvent(new CustomEvent('echoza:app-ready'));
@@ -961,10 +1053,11 @@ export default function Dashboard() {
 
     socket.on('conversation:deleted', ({ conversationId }: { conversationId: string }) => {
       setConversations(prev => prev.filter(c => c.id !== conversationId));
-      if (activeChat === conversationId) {
+      if (activeChatRef.current === conversationId) {
         setActiveChat(null);
         setActiveConv(null);
         setMessages([]);
+        setMessagesLoading(false);
       }
     });
 
@@ -978,6 +1071,7 @@ export default function Dashboard() {
     });
 
     return () => {
+      socket.off('server:diag');
       socket.off('conversations:list');
       socket.off('conversation:update');
       socket.off('conversation:deleted');
@@ -1033,6 +1127,25 @@ export default function Dashboard() {
       } catch {}
     });
 
+    
+    
+    
+    const outboxFlushInterval = setInterval(() => {
+      if (!socket.connected) return;
+      try {
+        const entries = loadOutbox();
+        if (entries.length === 0) return;
+        const now = Date.now();
+        for (const entry of entries) {
+          const age = now - new Date(entry.createdAt).getTime();
+          if (age > 6000) {
+            const { id, createdAt, ...rest } = entry;
+            socket.emit('message:send', { ...rest, clientId: id });
+          }
+        }
+      } catch {}
+    }, 5000);
+
     socket.on('message:new', (message: any) => {
       
       
@@ -1051,9 +1164,10 @@ export default function Dashboard() {
         setConversations(prev => prev.map(c =>
           c.id === message.conversationId ? { ...c, unread: 0 } : c
         ));
-        setTimeout(() => {
-          socket.emit('message:read', { messageId: message.id, conversationId: message.conversationId });
-        }, 500);
+        
+        
+        
+        socket.emit('message:read', { messageId: message.id, conversationId: message.conversationId });
       } else {
         notify('Echoza', senderName + ': ' + (formatMessagePreview(message.content) || 'Sent an attachment'), message.conversationId, { conversationId: message.conversationId, url: '/' });
       }
@@ -1064,129 +1178,159 @@ export default function Dashboard() {
     socket.on('typing:start', ({ userId: typingUserId, username: typingUsername, conversationId }: { userId: string; username?: string; conversationId: string }) => {
       if (conversationId === activeChatRef.current) {
         setTypingUsers(prev => new Set(prev).add(typingUserId));
-        if (typingUsername) setTypingNames(prev => ({ ...prev, [typingUserId]: typingUsername }));
+        if (typingUsername) setTypingNames(prev => new Map(prev).set(typingUserId, typingUsername));
       }
     });
 
-    socket.on('typing:stop', ({ userId: typingUserId, conversationId }: { userId: string; conversationId: string }) => {
+    socket.on('typing:stop', ({ userId: typingUserId, conversationId }: { userId: string; username?: string; conversationId: string }) => {
       if (conversationId === activeChatRef.current) {
         setTypingUsers(prev => {
           const next = new Set(prev);
           next.delete(typingUserId);
           return next;
         });
-        setTypingNames(prev => {
-          if (!(typingUserId in prev)) return prev;
-          const next = { ...prev };
-          delete next[typingUserId];
-          return next;
-        });
       }
     });
 
     socket.on('call:offer', ({ from, username: callerUsername, avatar: callerAvatar, type: callType, sdp, groupId }: { from: string; username: string; avatar: string; type: 'audio' | 'video'; sdp: string; groupId?: string }) => {
-      if (groupId) {
-        if (showAudioCallRef.current || showVideoCallRef.current || groupCallActiveRef.current || incomingCallRef.current || incomingGroupCallRef.current) return;
-        const group = conversationsRef.current.find(c => c.id === groupId && c.isGroup);
-        const groupName = group?.groupName || `${callerUsername || 'Someone'}'s group`;
-        pendingCandidatesRef.current[from] = pendingCandidatesRef.current[from] || [];
-        const ring = {
-          groupId,
-          groupName,
-          initiator: { id: from, username: callerUsername, avatar: callerAvatar },
-          type: callType || 'audio',
-          sdp,
-        };
-        incomingGroupCallRef.current = ring;
-        setIncomingGroupCall(ring);
-        return;
-      }
-      if (incomingGroupCallRef.current) return;
-      const decision = decideIncomingCall({
-        inGroupCall: groupCallActiveRef.current,
+      if (groupId) return;
+      const offerAction = decideIncomingOffer({
+        inGroupCall: inGroupCallRef.current,
         callUiActive: showAudioCallRef.current || showVideoCallRef.current,
         currentCallerId: callContactRef.current?.id || null,
-        acceptedCallerId: acceptedCallerIdRef.current,
+        acceptedCallerId: acceptedCallIdRef.current,
       }, from);
-      if (decision === 'ignore') return;
-      if (decision === 'decline') {
-        socket.emit('call:end', { receiverId: from });
+      if (offerAction === 'ignore') return;
+      if (offerAction === 'decline') {
+        if (socket) socket.emit('call:end', { receiverId: from });
         return;
       }
-      const previousCallerId = incomingCallRef.current?.caller.id;
-      if (previousCallerId && previousCallerId !== from) {
-        pendingCandidatesRef.current[previousCallerId] = [];
-        const previousTimer = pendingCandidateTimersRef.current[previousCallerId];
-        if (previousTimer) {
-          clearTimeout(previousTimer);
-          delete pendingCandidateTimersRef.current[previousCallerId];
+      const currentPendingCaller = incomingCallRef.current?.caller.id;
+      if (currentPendingCaller && currentPendingCaller !== from) {
+        earlyIceCandidatesRef.current[currentPendingCaller] = [];
+        if (earlyIceCleanupTimersRef.current[currentPendingCaller]) {
+          clearTimeout(earlyIceCleanupTimersRef.current[currentPendingCaller]);
+          delete earlyIceCleanupTimersRef.current[currentPendingCaller];
         }
       }
-      pendingCandidatesRef.current[from] = pendingCandidatesRef.current[from] || [];
-      const ring = {
+      
+      
+      if (!earlyIceCandidatesRef.current[from]) {
+        earlyIceCandidatesRef.current[from] = [];
+      }
+      const nextIncomingCall = {
         caller: { id: from, username: callerUsername, avatar: callerAvatar },
         type: callType || 'audio',
         sdp,
-      };
-      incomingCallRef.current = ring;
-      setIncomingCall(ring);
-      setIncomingCandidates(pendingCandidatesRef.current[from] || []);
+      } as const;
+      incomingCallRef.current = nextIncomingCall;
+      setIncomingCall(nextIncomingCall);
+      setIncomingCandidates(earlyIceCandidatesRef.current[from] || []);
     });
 
-    socket.on('call:ice-candidate', ({ from, candidate }: { from: string; candidate: any }) => {
+    const onEarlyIceCandidate = ({ from, candidate }: { from: string; candidate: RTCIceCandidateInit }) => {
+      
+      
       if (!from || !candidate || typeof candidate.candidate !== 'string' || !candidate.candidate) return;
-      const targetCallerId = incomingCallRef.current?.caller.id || incomingGroupCallRef.current?.initiator.id || acceptedCallerIdRef.current;
-      if (targetCallerId && targetCallerId !== from) return;
-      const list = pendingCandidatesRef.current[from] || (pendingCandidatesRef.current[from] = []);
-      const exists = list.some(c => c.candidate === candidate.candidate && c.sdpMid === candidate.sdpMid && c.sdpMLineIndex === candidate.sdpMLineIndex);
-      if (!exists && list.length < 64) list.push(candidate);
-      if (!pendingCandidateTimersRef.current[from]) {
-        pendingCandidateTimersRef.current[from] = setTimeout(() => {
-          pendingCandidatesRef.current[from] = [];
-          delete pendingCandidateTimersRef.current[from];
-        }, 65000);
+      const pendingCall = incomingCallRef.current;
+      const allowedCallerId = pendingCall?.caller.id || acceptedCallIdRef.current;
+      
+      
+      
+      if (allowedCallerId && allowedCallerId !== from) return;
+      const queued = earlyIceCandidatesRef.current[from] || (earlyIceCandidatesRef.current[from] = []);
+      const duplicate = queued.some(existing =>
+        existing.candidate === candidate.candidate &&
+        existing.sdpMid === candidate.sdpMid &&
+        existing.sdpMLineIndex === candidate.sdpMLineIndex
+      );
+      if (!duplicate && queued.length < 64) queued.push(candidate);
+      if (!earlyIceCleanupTimersRef.current[from]) {
+        earlyIceCleanupTimersRef.current[from] = setTimeout(() => {
+          earlyIceCandidatesRef.current[from] = [];
+          delete earlyIceCleanupTimersRef.current[from];
+        }, 60000);
       }
+    };
+    socket.on('call:ice-candidate', onEarlyIceCandidate);
+
+    socket.on('call:offer', ({ from, username: callerUsername, avatar: callerAvatar, type: callType, sdp, groupId }: { from: string; username: string; avatar: string; type: 'audio' | 'video'; sdp: string; groupId?: string }) => {
+      if (!groupId) return;
+      if (showAudioCallRef.current || showVideoCallRef.current || inGroupCallRef.current) return;
+      if (incomingCallRef.current || incomingGroupCallRef.current) return;
+      const conv = conversationsRef.current.find(c => c.id === groupId && c.isGroup);
+      const groupName = (conv && conv.groupName) || callerUsername + "'s group";
+      earlyIceCandidatesRef.current[from] = earlyIceCandidatesRef.current[from] || [];
+      const nextGroupCall = {
+        groupId, groupName,
+        initiator: { id: from, username: callerUsername, avatar: callerAvatar },
+        type: (callType || 'audio') as 'audio' | 'video',
+        sdp,
+      };
+      incomingGroupCallRef.current = nextGroupCall;
+      setIncomingGroupCall(nextGroupCall);
     });
 
-    socket.on('call:group-left', ({ from, groupId }: { from: string; groupId?: string }) => {
-      const ring = incomingGroupCallRef.current;
-      if (ring && ring.initiator.id === from && (!groupId || groupId === ring.groupId)) {
+    socket.on('call:group-left', ({ from, groupId: evGroupId }: { from: string; groupId?: string }) => {
+      if (incomingGroupCallRef.current && incomingGroupCallRef.current.initiator.id === from
+          && (!evGroupId || evGroupId === incomingGroupCallRef.current.groupId)) {
         incomingGroupCallRef.current = null;
         setIncomingGroupCall(null);
       }
     });
 
     socket.on('call:end', ({ from }: { from: string }) => {
-      if (groupCallActiveRef.current) return;
-      const groupRing = incomingGroupCallRef.current;
-      if (groupRing && groupRing.initiator.id === from) {
-        incomingGroupCallRef.current = null;
-        setIncomingGroupCall(null);
+      if (inGroupCallRef.current) {
+        if (incomingGroupCallRef.current?.initiator.id === from) {
+          incomingGroupCallRef.current = null;
+          setIncomingGroupCall(null);
+        }
+        return;
       }
-      pendingCandidatesRef.current[from] = [];
-      const timer = pendingCandidateTimersRef.current[from];
-      if (timer) {
-        clearTimeout(timer);
-        delete pendingCandidateTimersRef.current[from];
+      earlyIceCandidatesRef.current[from] = [];
+      if (earlyIceCleanupTimersRef.current[from]) {
+        clearTimeout(earlyIceCleanupTimersRef.current[from]);
+        delete earlyIceCleanupTimersRef.current[from];
       }
-      if (acceptedCallerIdRef.current === from) acceptedCallerIdRef.current = null;
+      if (acceptedCallIdRef.current === from) acceptedCallIdRef.current = null;
       if (incomingCallRef.current?.caller.id === from) {
         incomingCallRef.current = null;
         setIncomingCall(null);
         setIncomingCandidates([]);
       }
+      if (showAudioCallRef.current || showVideoCallRef.current) {
+        if (callContactRef.current?.id === from || activeConvRef.current?.contact?.id === from) {
+          setPresenceCallActive(false);
+          setShowAudioCall(false);
+          setShowVideoCall(false);
+          setCallContact(null);
+        }
+      }
+    });
+
+    socket.on('profile:updateResult', (result: { success?: boolean; username?: string; avatar?: string }) => {
+      if (result.success && result.username) {
+        updateUserRef.current({ username: result.username, avatar: result.avatar || '' });
+      }
     });
 
     return () => {
+      clearInterval(outboxFlushInterval);
       socket.io.off('reconnect', onReconnect);
+      for (const timer of Object.values(earlyIceCleanupTimersRef.current)) clearTimeout(timer);
+      earlyIceCleanupTimersRef.current = {};
+      earlyIceCandidatesRef.current = {};
+      acceptedCallIdRef.current = null;
+      incomingCallRef.current = null;
       socket.off('message:sent');
       socket.off('message:new');
       socket.off('typing:start');
       socket.off('typing:stop');
       socket.off('call:offer');
-      socket.off('call:ice-candidate');
       socket.off('call:group-left');
+      socket.off('call:ice-candidate', onEarlyIceCandidate);
       socket.off('call:end');
+      socket.off('profile:updateResult');
     };
   }, [socket]);
 
@@ -1213,13 +1357,25 @@ export default function Dashboard() {
     }
   }, [typingUsers, activeChat]);
 
+  const TYPING_TIMEOUT_MS = 8000;
+  useEffect(() => {
+    if (typingUsers.size === 0) return;
+    const t = setTimeout(() => {
+      setTypingUsers(new Set());
+      setTypingNames(new Map());
+    }, TYPING_TIMEOUT_MS);
+    return () => clearTimeout(t);
+  }, [typingUsers]);
+
   const handleSelectChat = (conversationId: string, conv: Conversation) => {
     setActiveChat(conversationId);
     setActiveConv(conv);
     setMessages([]);
+    if (messagesLoadingTimerRef.current) clearTimeout(messagesLoadingTimerRef.current);
+    setMessagesLoading(true);
+    messagesLoadingTimerRef.current = setTimeout(() => setMessagesLoading(false), 10000);
     setTypingUsers(new Set());
-    setTypingNames({});
-    setShowScrollToBottom(false);
+    setTypingNames(new Map());
     setShowSidebar(false);
     setDeleteMode(false);
     setSelectedMessages(new Set());
@@ -1275,8 +1431,12 @@ export default function Dashboard() {
     socket.on('messages:list', (pkt: any) => {
       const { conversationId, messages: msgs } = pkt || {};
       if (!Array.isArray(msgs) || typeof conversationId !== 'string') {
+        console.error('[Dashboard] messages:list payload missing/invalid, ignoring', pkt);
         return;
       }
+      if (conversationId !== activeChatRef.current) return;
+      if (messagesLoadingTimerRef.current) clearTimeout(messagesLoadingTimerRef.current);
+      setMessagesLoading(false);
       const valid = msgs.filter((m: any) =>
         m && typeof m.id === 'string' && typeof m.conversationId === 'string'
       );
@@ -1343,8 +1503,8 @@ export default function Dashboard() {
           setActiveChat(null);
           setActiveConv(null);
           setMessages([]);
+          setMessagesLoading(false);
           setTypingUsers(new Set());
-          setTypingNames({});
         }
         return;
       }
@@ -1385,7 +1545,13 @@ export default function Dashboard() {
           canvas.width = w;
           canvas.height = h;
           canvas.getContext('2d')!.drawImage(img, 0, 0, w, h);
-          resolve(canvas.toDataURL('image/jpeg', 0.8));
+          canvas.toBlob(blob => {
+            if (!blob) { reject(new Error('Could not process image')); return; }
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result as string);
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+          }, 'image/jpeg', 0.8);
         };
         img.onerror = () => { URL.revokeObjectURL(blobUrl); reject(); };
         img.src = blobUrl;
@@ -1418,7 +1584,39 @@ export default function Dashboard() {
       return processed.length > 0 ? processed : undefined;
     };
 
-    processAttachments().then(processedAttachments => {
+    const uploadAttachment = async (att: Attachment): Promise<{ url: string; size: number }> => {
+      const dataMime = /^data:([^;,]+)/.exec(att.data || '')?.[1] || att.mime;
+      const r = await fetch(apiUrl('/api/uploads'), {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: att.name, mime: dataMime, data: att.data }),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok || !d?.url) throw new Error(d?.error || 'Upload failed. Please try again.');
+      return { url: d.url, size: Number(d.size) || att.size };
+    };
+
+    processAttachments().then(async processedAttachments => {
+      
+      
+      let payloadAttachments: Attachment[] | undefined;
+      if (processedAttachments && processedAttachments.length > 0) {
+        try {
+          payloadAttachments = [];
+          for (const a of processedAttachments) {
+            const up = await uploadAttachment(a);
+            payloadAttachments.push({
+              name: a.name, type: a.type, mime: a.mime,
+              size: up.size, url: up.url,
+            });
+          }
+        } catch (err: any) {
+          alert(err?.message || 'Upload failed. Please try again.');
+          return;
+        }
+      }
+
       
       
       
@@ -1427,7 +1625,9 @@ export default function Dashboard() {
       
       const clientId = newClientId();
       const payload: any = { content, clientId };
-      if (processedAttachments) payload.attachments = processedAttachments;
+      if (payloadAttachments && payloadAttachments.length > 0) {
+        payload.attachments = payloadAttachments;
+      }
 
       if (activeConv.isGroup) {
         payload.groupId = activeConv.id;
@@ -1435,7 +1635,7 @@ export default function Dashboard() {
         payload.receiverId = activeConv.contact.id;
       }
 
-      if (!processedAttachments) {
+      if (!payloadAttachments) {
         addToOutbox({
           id: clientId,
           content,
@@ -1464,6 +1664,16 @@ export default function Dashboard() {
           _sending: true,
         } as any,
       ]);
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const el = messagesContainerRef.current;
+          if (el) {
+            el.scrollTop = el.scrollHeight;
+          } else {
+            messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
+          }
+        });
+      });
 
       socket.emit('message:send', payload);
     });
@@ -1549,62 +1759,111 @@ export default function Dashboard() {
     socket?.emit('conversations:list');
   };
 
-  const startGroupCall = (type: 'audio' | 'video') => {
-    if (!activeConv?.isGroup) return;
-    const members: GroupCallMember[] = (activeConv.members || []).map(m => ({ id: m.id, username: m.username, avatar: m.avatar }));
-    if (user && !members.some(m => m.id === user.id)) {
-      members.push({ id: user.id, username: user.username, avatar: user.avatar || '' });
+  const handleProfileUpdate = (newUsername: string, newAvatar: string) => {
+    if (user) {
+      updateUser({ username: newUsername, avatar: newAvatar });
     }
+  };
+
+  const maybeNudgeIOSInstall = (): boolean => {
+    if (!shouldSuggestIOSInstall()) return true;
+    try {
+      if (localStorage.getItem('echoza-ios-call-nudge') === '1') return true;
+      localStorage.setItem('echoza-ios-call-nudge', '1');
+    } catch {}
+    return window.confirm(
+      'Installing Echoza makes calls and notifications more reliable. Tap OK to keep calling in Safari, or Cancel to add Echoza to your Home Screen first (Share → Add to Home Screen).',
+    );
+  };
+
+  const startGroupCall = (type: 'audio' | 'video') => {
+    if (!activeConv || !activeConv.isGroup) return;
+    const members = (activeConv.members || []).map(m => ({ id: m.id, username: m.username, avatar: m.avatar }));
     setGroupCallType(type);
-    setGroupCallCandidates([]);
-    groupCallActiveRef.current = true;
-    setGroupCall({
+    setGroupInitialCandidates([]);
+    setGroupCallConfig({
       groupId: activeConv.id,
       groupName: activeConv.groupName || 'Group call',
       members,
       direction: 'outgoing',
     });
+    inGroupCallRef.current = true;
+    setPresenceCallActive(true);
+    setShowGroupCall(true);
   };
 
   const handleAudioCall = () => {
     if (!activeConv) return;
-    if (activeConv.isGroup) {
-      startGroupCall('audio');
-      return;
-    }
-    
-    
-    
-    if (!browserSupportsCalls()) {
+    if (activeConv.isGroup) { startGroupCall('audio'); return; }
+    if (!canMakeWebRTCCall()) {
       alert('Calls are not supported in this browser. Open Echoza in a recent version of Safari, Chrome, or Firefox.');
       return;
     }
-    if (!confirmIosCall()) return;
-    setIncomingSdp(undefined);
-    setIncomingCandidates([]);
+    if (!maybeNudgeIOSInstall()) return;
     setCallContact(activeConv.contact || null);
+    setPresenceCallActive(true);
     setShowAudioCall(true);
   };
 
   const handleVideoCall = () => {
     if (!activeConv) return;
-    if (activeConv.isGroup) {
-      startGroupCall('video');
-      return;
-    }
-    if (!browserSupportsCalls()) {
+    if (activeConv.isGroup) { startGroupCall('video'); return; }
+    if (!canMakeWebRTCCall()) {
       alert('Calls are not supported in this browser. Open Echoza in a recent version of Safari, Chrome, or Firefox.');
       return;
     }
-    if (!confirmIosCall()) return;
-    setIncomingSdp(undefined);
-    setIncomingCandidates([]);
+    if (!maybeNudgeIOSInstall()) return;
     setCallContact(activeConv.contact || null);
+    setPresenceCallActive(true);
     setShowVideoCall(true);
+  };
+
+  const handleAcceptGroupCall = () => {
+    if (!incomingGroupCall || !user) return;
+    const initiator = incomingGroupCall.initiator;
+    const conv = conversations.find(c => c.id === incomingGroupCall.groupId && c.isGroup);
+    let members = (conv && conv.members) || [];
+    if (members.length === 0 && initiator.id !== user.id) {
+      members = [{ ...initiator, online: false }];
+    }
+    const cleanMembers = members.map(m => ({ id: m.id, username: m.username, avatar: m.avatar }));
+    if (!cleanMembers.some(m => m.id === user.id)) {
+      cleanMembers.push({ id: user.id, username: user.username, avatar: '' });
+    }
+    inGroupCallRef.current = true;
+    setGroupCallType(incomingGroupCall.type);
+    setGroupInitialCandidates(earlyIceCandidatesRef.current[initiator.id] || []);
+    earlyIceCandidatesRef.current[initiator.id] = [];
+    setGroupCallConfig({
+      groupId: incomingGroupCall.groupId,
+      groupName: incomingGroupCall.groupName,
+      members: cleanMembers,
+      direction: 'incoming',
+      initiatorId: initiator.id,
+      initialSdp: incomingGroupCall.sdp,
+    });
+    setPresenceCallActive(true);
+    setShowGroupCall(true);
+    incomingGroupCallRef.current = null;
+    setIncomingGroupCall(null);
+  };
+
+  const handleDeclineGroupCall = () => {
+    if (!incomingGroupCall) return;
+    if (socket) socket.emit('call:end', { receiverId: incomingGroupCall.initiator.id, groupId: incomingGroupCall.groupId });
+    earlyIceCandidatesRef.current[incomingGroupCall.initiator.id] = [];
+    incomingGroupCallRef.current = null;
+    setIncomingGroupCall(null);
   };
 
   const [incomingSdp, setIncomingSdp] = useState<string | undefined>();
   const incomingTimerRef = useRef<ReturnType<typeof setTimeout>>(null);
+
+  useEffect(() => {
+    if (!incomingGroupCall) return;
+    const t = setTimeout(() => handleDeclineGroupCall(), 60000);
+    return () => clearTimeout(t);
+  }, [incomingGroupCall]);
 
   useEffect(() => {
     if (incomingCall) {
@@ -1617,28 +1876,20 @@ export default function Dashboard() {
     };
   }, [incomingCall]);
 
+  const autoAnsweredCallsRef = useRef<Set<string>>(new Set());
   const handleAcceptCall = () => {
     if (!incomingCall) return;
-    acceptedCallerIdRef.current = incomingCall.caller.id;
-    const pendingTimer = pendingCandidateTimersRef.current[incomingCall.caller.id];
-    if (pendingTimer) {
-      clearTimeout(pendingTimer);
-      delete pendingCandidateTimersRef.current[incomingCall.caller.id];
-    }
-    setIncomingCandidates(pendingCandidatesRef.current[incomingCall.caller.id] || []);
-    pendingCandidatesRef.current[incomingCall.caller.id] = [];
-    incomingCallRef.current = null;
+    const queuedCandidates = earlyIceCandidatesRef.current[incomingCall.caller.id] || (earlyIceCandidatesRef.current[incomingCall.caller.id] = []);
+    acceptedCallIdRef.current = incomingCall.caller.id;
     setCallContact(incomingCall.caller);
     setIncomingSdp(incomingCall.sdp);
     
     
     
-    
-    
-    
-    
-    
-    
+    setIncomingCandidates(queuedCandidates);
+    incomingCallRef.current = null;
+
+    setPresenceCallActive(true);
     if (incomingCall.type === 'audio') {
       setShowAudioCall(true);
     } else {
@@ -1646,114 +1897,52 @@ export default function Dashboard() {
     }
     setIncomingCall(null);
   };
-  acceptIncomingCallRef.current = handleAcceptCall;
+
+  const handleAcceptCallRef = useRef(handleAcceptCall);
+  handleAcceptCallRef.current = handleAcceptCall;
 
   const handleDeclineCall = () => {
     if (!socket || !incomingCall) return;
     socket.emit('call:end', { receiverId: incomingCall.caller.id });
-    pendingCandidatesRef.current[incomingCall.caller.id] = [];
-    const timer = pendingCandidateTimersRef.current[incomingCall.caller.id];
-    if (timer) {
-      clearTimeout(timer);
-      delete pendingCandidateTimersRef.current[incomingCall.caller.id];
+    acceptedCallIdRef.current = null;
+    earlyIceCandidatesRef.current[incomingCall.caller.id] = [];
+    if (earlyIceCleanupTimersRef.current[incomingCall.caller.id]) {
+      clearTimeout(earlyIceCleanupTimersRef.current[incomingCall.caller.id]);
+      delete earlyIceCleanupTimersRef.current[incomingCall.caller.id];
     }
     incomingCallRef.current = null;
     setIncomingCandidates([]);
     setIncomingCall(null);
   };
 
-  const handleAcceptGroupCall = () => {
-    if (!incomingGroupCall || !user) return;
-    const group = conversationsRef.current.find(c => c.id === incomingGroupCall.groupId && c.isGroup);
-    let members: GroupCallMember[] = (group?.members || []).map(m => ({ id: m.id, username: m.username, avatar: m.avatar }));
-    if (members.length === 0 && incomingGroupCall.initiator.id !== user.id) {
-      members = [{ id: incomingGroupCall.initiator.id, username: incomingGroupCall.initiator.username, avatar: incomingGroupCall.initiator.avatar }];
-    }
-    if (!members.some(m => m.id === user.id)) {
-      members.push({ id: user.id, username: user.username, avatar: user.avatar || '' });
-    }
-    const initiatorId = incomingGroupCall.initiator.id;
-    const initiatorTimer = pendingCandidateTimersRef.current[initiatorId];
-    if (initiatorTimer) {
-      clearTimeout(initiatorTimer);
-      delete pendingCandidateTimersRef.current[initiatorId];
-    }
-    setGroupCallType(incomingGroupCall.type);
-    setGroupCallCandidates(pendingCandidatesRef.current[initiatorId] || []);
-    pendingCandidatesRef.current[initiatorId] = [];
-    groupCallActiveRef.current = true;
-    setGroupCall({
-      groupId: incomingGroupCall.groupId,
-      groupName: incomingGroupCall.groupName,
-      members,
-      direction: 'incoming',
-      initiatorId,
-      initialSdp: incomingGroupCall.sdp,
-    });
-    incomingGroupCallRef.current = null;
-    setIncomingGroupCall(null);
-  };
-
-  const handleDeclineGroupCall = () => {
-    if (!incomingGroupCall) return;
-    if (socket) socket.emit('call:end', { receiverId: incomingGroupCall.initiator.id, groupId: incomingGroupCall.groupId });
-    pendingCandidatesRef.current[incomingGroupCall.initiator.id] = [];
-    incomingGroupCallRef.current = null;
-    setIncomingGroupCall(null);
-  };
-
-  const endDirectCall = () => {
-    setShowAudioCall(false);
-    setShowVideoCall(false);
-    const id = callContactRef.current?.id || acceptedCallerIdRef.current;
-    if (id) {
-      acceptedCallerIdRef.current = null;
-      pendingCandidatesRef.current[id] = [];
-      const timer = pendingCandidateTimersRef.current[id];
-      if (timer) {
-        clearTimeout(timer);
-        delete pendingCandidateTimersRef.current[id];
-      }
-    }
-    setIncomingCandidates([]);
-    setCallContact(null);
-    setIncomingSdp(undefined);
-  };
-
-  const incomingGroupTimerRef = useRef<ReturnType<typeof setTimeout>>(null);
-  const declineGroupCallRef = useRef<() => void>(() => {});
-  declineGroupCallRef.current = handleDeclineGroupCall;
-  useEffect(() => {
-    if (!incomingGroupCall) return;
-    incomingGroupTimerRef.current = setTimeout(() => declineGroupCallRef.current(), 60000);
-    return () => {
-      if (incomingGroupTimerRef.current) clearTimeout(incomingGroupTimerRef.current);
-    };
-  }, [incomingGroupCall]);
-
   const typingUsername = activeConv?.isGroup
     ? 'Someone'
     : activeConv?.contact?.username || '';
-  const isHoliday = new Date().getMonth() === 11 && new Date().getDate() === 25;
+  const typingNameFor = (uid: string): string => {
+    if (activeConv?.isGroup) {
+      return (
+        typingNames.get(uid)
+        || activeConv.members?.find(m => m.id === uid)?.username
+        || messages.find(m => m.senderId === uid)?.senderUsername
+        || 'Someone'
+      );
+    }
+    return activeConv?.contact?.username || '';
+  };
 
   const showTyping = Array.from(typingUsers).filter(id => {
     if (activeConv?.isGroup) return id !== user?.id;
     return true;
   });
 
-  useEffect(() => {
-    setCallActive(showAudioCall || showVideoCall || !!groupCall || !!incomingGroupCall);
-  }, [showAudioCall, showVideoCall, groupCall, incomingGroupCall]);
-
-  useEffect(() => () => setCallActive(false), []);
-
   return (
     <Wrapper>
+      {christmasSeason && <Snowfall />}
       {!conversationsLoaded && (
         <LoadingOverlay>
-          <LoadingLogo src="/echoza-logo.svg" alt="Echoza" />
+          <LoadingMark>e</LoadingMark>
           <LoadingSpinner />
-          <LoadingText>Loading conversations...</LoadingText>
+          <LoadingText>getting your conversations...</LoadingText>
         </LoadingOverlay>
       )}
       <Sidebar
@@ -1763,6 +1952,19 @@ export default function Dashboard() {
         onDeleteChat={handleDeleteChat}
         onSearch={handleSearch}
         onAddChat={() => setShowNewChat(true)}
+        onEditProfile={() => {
+          fetch(apiUrl('/api/users/me'), {
+            credentials: 'same-origin',
+          })
+            .then(r => r.json())
+            .then(d => {
+              if (d?.email !== undefined && user) {
+                updateUser({ email: d.email || '' });
+              }
+            })
+            .catch(() => {})
+            .finally(() => setShowProfileEdit(true));
+        }}
         onOpenSettings={() => setShowSettings(true)}
         showSidebar={showSidebar}
         onToggleSidebar={() => setShowSidebar(false)}
@@ -1772,7 +1974,7 @@ export default function Dashboard() {
           <InactivityBanner role="status">
             <InactivityBannerBody>
               <strong>New here?</strong>{' '}
-              Echoza accounts auto-delete after 2 weeks of inactivity — every conversation, message, and contact goes with it. Sign in regularly to keep your account.
+              Echoza accounts auto-delete after 2 weeks of inactivity. Every conversation, message, and contact goes with it. Sign in regularly to keep your account.
             </InactivityBannerBody>
             <InactivityBannerDismiss
               onClick={() => {
@@ -1794,14 +1996,22 @@ export default function Dashboard() {
           {activeChat && activeConv ? (
             <>
               <MessagesContainer ref={messagesContainerRef} onScroll={handleMessagesScroll}>
-                {messages.length === 0 && (
+                {messagesLoading && (
+                  <MessagesLoading>
+                    <MessagesBarTrack>
+                      <MessagesBarFill />
+                    </MessagesBarTrack>
+                    <LoadingText>loading messages...</LoadingText>
+                  </MessagesLoading>
+                )}
+                {!messagesLoading && messages.length === 0 && (
                   <EmptyChat>
                     <FiMessageSquare size={40} />
-                    {isHoliday ? (
-                      <p>No messages yet. Say hello and share some holiday cheer!</p>
-                    ) : (
-                      <p>No messages yet. Say hello!</p>
-                    )}
+                    <p>
+                      {christmasSeason
+                        ? 'No messages yet. Say hello and share some holiday cheer!'
+                        : 'No messages yet. Say hello!'}
+                    </p>
                   </EmptyChat>
                 )}
                 {messages.map((msg, i) => {
@@ -1826,23 +2036,13 @@ export default function Dashboard() {
                   );
                 })}
                 {showTyping.map(uid => (
-                  <TypingIndicator key={uid} username={
-                    activeConv.isGroup
-                      ? (typingNames[uid] || messages.find(m => m.senderId === uid)?.senderUsername || 'Someone')
-                      : typingUsername
-                  } />
+                  <TypingIndicator key={uid} username={typingNameFor(uid)} />
                 ))}
                 <MessagesEnd ref={messagesEndRef} />
               </MessagesContainer>
-              {showScrollToBottom && (
-                <ScrollToBottomButton
-                  type="button"
-                  aria-label="Scroll to latest messages"
-                  onClick={() => { scrollToBottom(true); setShowScrollToBottom(false); }}
-                >
-                  <FiChevronDown size={20} />
-                </ScrollToBottomButton>
-              )}
+              <ScrollDownBtn $show={showScrollDown} onClick={scrollDownClick} aria-label="Scroll to latest message">
+                <FiArrowDown />
+              </ScrollDownBtn>
               <ChatInput
                 key={activeChat}
                 onSend={handleSend}
@@ -1856,9 +2056,20 @@ export default function Dashboard() {
             </>
           ) : (
             <EmptyChat>
-              <FiMessageSquare size={60} />
-              <h3>Welcome to Echoza</h3>
-              <p>Select a conversation or click + to start</p>
+              {christmasSeason ? (
+                <>
+                  <ChristmasGreeting />
+                  <p>
+                    Tap the <FiMenu size={18} style={{ verticalAlign: 'middle' }} /> to start chatting
+                  </p>
+                </>
+              ) : (
+                <>
+                  <FiMessageSquare size={60} />
+                  <h3>Welcome to Echoza</h3>
+                  <p>Select a conversation or click + to start</p>
+                </>
+              )}
             </EmptyChat>
           )}
         </ChatArea>
@@ -1867,7 +2078,21 @@ export default function Dashboard() {
       {showAudioCall && (activeConv?.contact || callContact) && (
         <AudioCallUI
           contact={callContact || activeConv!.contact!}
-          onEnd={endDirectCall}
+          onEnd={() => {
+            setPresenceCallActive(false);
+            if (callContactRef.current?.id) {
+              acceptedCallIdRef.current = null;
+              earlyIceCandidatesRef.current[callContactRef.current.id] = [];
+              if (earlyIceCleanupTimersRef.current[callContactRef.current.id]) {
+                clearTimeout(earlyIceCleanupTimersRef.current[callContactRef.current.id]);
+                delete earlyIceCleanupTimersRef.current[callContactRef.current.id];
+              }
+            }
+            setIncomingCandidates([]);
+            setShowAudioCall(false);
+            setCallContact(null);
+            setIncomingSdp(undefined);
+          }}
           socket={socket}
           user={user}
           direction={incomingSdp ? 'incoming' : 'outgoing'}
@@ -1879,7 +2104,21 @@ export default function Dashboard() {
       {showVideoCall && (activeConv?.contact || callContact) && (
         <VideoCallUI
           contact={callContact || activeConv!.contact!}
-          onEnd={endDirectCall}
+          onEnd={() => {
+            setPresenceCallActive(false);
+            if (callContactRef.current?.id) {
+              acceptedCallIdRef.current = null;
+              earlyIceCandidatesRef.current[callContactRef.current.id] = [];
+              if (earlyIceCleanupTimersRef.current[callContactRef.current.id]) {
+                clearTimeout(earlyIceCleanupTimersRef.current[callContactRef.current.id]);
+                delete earlyIceCleanupTimersRef.current[callContactRef.current.id];
+              }
+            }
+            setIncomingCandidates([]);
+            setShowVideoCall(false);
+            setCallContact(null);
+            setIncomingSdp(undefined);
+          }}
           socket={socket}
           user={user}
           direction={incomingSdp ? 'incoming' : 'outgoing'}
@@ -1907,21 +2146,23 @@ export default function Dashboard() {
         />
       )}
 
-      {groupCall && socket && user && (
-        <GroupCallModal
-          group={{ id: groupCall.groupId, name: groupCall.groupName }}
-          members={groupCall.members}
+      {showGroupCall && groupCallConfig && (
+        <GroupCallUI
+          group={{ id: groupCallConfig.groupId, name: groupCallConfig.groupName }}
+          members={groupCallConfig.members}
           socket={socket}
           user={user}
-          direction={groupCall.direction}
-          initialSdp={groupCall.initialSdp}
-          initialCandidates={groupCallCandidates}
-          initiatorId={groupCall.initiatorId}
+          direction={groupCallConfig.direction}
+          initialSdp={groupCallConfig.initialSdp}
+          initialCandidates={groupInitialCandidates}
+          initiatorId={groupCallConfig.initiatorId}
           type={groupCallType}
           onEnd={() => {
-            groupCallActiveRef.current = false;
-            setGroupCall(null);
-            setGroupCallCandidates([]);
+            inGroupCallRef.current = false;
+            setPresenceCallActive(false);
+            setShowGroupCall(false);
+            setGroupCallConfig(null);
+            setGroupInitialCandidates([]);
           }}
         />
       )}
@@ -1935,6 +2176,17 @@ export default function Dashboard() {
         />
       )}
 
+      {showProfileEdit && socket && user && (
+        <ProfileEditModal
+          currentUsername={user.username}
+          currentAvatar={user.avatar}
+          currentEmail={user.email || ''}
+          socket={socket}
+          onClose={() => setShowProfileEdit(false)}
+          onUpdate={handleProfileUpdate}
+        />
+      )}
+
       {showSettings && (
         <SettingsModal
           onClose={() => setShowSettings(false)}
@@ -1944,8 +2196,8 @@ export default function Dashboard() {
       <PermissionOnboarding />
       <PwaGuide />
       <InstallBanner />
-      {callEndedNotice && <CallEndedToast>Call already ended</CallEndedToast>}
-      {!showAudioCall && !showVideoCall && !incomingCall && !incomingGroupCall && !groupCall && (
+      {callEndedToast && <CallEndedToast>Call already ended</CallEndedToast>}
+      {!showAudioCall && !showVideoCall && !showGroupCall && !incomingCall && !incomingGroupCall && (
         <Footer>© 2026 Arnav Jugessur · All Rights Reserved Echoza</Footer>
       )}
     </Wrapper>

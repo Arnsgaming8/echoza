@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import styled from 'styled-components';
-import { Avatar, Button } from '../common';
+import { Avatar, Button, VerifiedBadge } from '../common';
 import { useSocket } from '../../contexts/SocketContext';
 import { FiX, FiUsers, FiUserPlus, FiMessageSquare, FiCheck } from 'react-icons/fi';
 
@@ -139,16 +139,37 @@ const UserInfo = styled.div`
   min-width: 0;
 `;
 
+const UserNameRow = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+
+  & > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+`;
+
 const UserName = styled.span`
   font-size: ${({ theme }) => theme.font.size.sm};
   font-weight: ${({ theme }) => theme.font.weight.semibold};
   color: ${({ theme }) => theme.colors.text.primary};
 `;
 
-const UserStatus = styled.span`
-  font-size: ${({ theme }) => theme.font.size.xs};
-  color: ${({ theme }) => theme.colors.text.secondary};
-  margin-left: 8px;
+const FounderTag = styled.span`
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: ${({ theme }) => theme.colors.primary.echoBlue};
+  background: rgba(58, 123, 255, 0.12);
+  border: 1px solid rgba(58, 123, 255, 0.28);
 `;
 
 const Checkbox = styled.div<{ $checked: boolean }>`
@@ -312,8 +333,14 @@ export default function ConversationModal({
               >
                   <Avatar username={u.username} src={u.avatar} size={36} online={onlineUsers.includes(u.id)} />
                 <UserInfo>
-                  <UserName>{u.username}</UserName>
-                  <UserStatus>{u.online ? 'Online' : 'Offline'}</UserStatus>
+                  <UserNameRow>
+                    <UserName>{u.username}</UserName>
+                    <VerifiedBadge
+                      username={u.username}
+                      title={u.username === 'Arnav_Echoza' ? "Founder's Account" : 'Verified'}
+                    />
+                    {u.username === 'Arnav_Echoza' && <FounderTag>Founder's Account</FounderTag>}
+                  </UserNameRow>
                 </UserInfo>
                 {tab === 'group' && (
                   <Checkbox $checked={selectedMembers.has(u.id)}>

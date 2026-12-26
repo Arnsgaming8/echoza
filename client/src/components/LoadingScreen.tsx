@@ -1,9 +1,5 @@
 import styled, { keyframes } from 'styled-components';
-
-const spin = keyframes`
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-`;
+import { LogoMark } from './common';
 
 const pulse = keyframes`
   0%, 100% { opacity: 0.4; }
@@ -20,6 +16,11 @@ const fadeOut = keyframes`
   to { opacity: 0; }
 `;
 
+const fill = keyframes`
+  from { width: 0%; }
+  to { width: 100%; }
+`;
+
 const Wrapper = styled.div<{ $hiding: boolean }>`
   position: fixed;
   inset: 0;
@@ -28,31 +29,38 @@ const Wrapper = styled.div<{ $hiding: boolean }>`
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 28px;
-  background: ${({ theme }) => theme.colors.bg.main};
+  gap: 26px;
+  background-color: ${({ theme }) => theme.colors.bg.main};
+  background-image: radial-gradient(${({ theme }) => theme.colors.border}14 0.7px, transparent 0.8px);
+  background-size: 18px 18px;
   animation: ${({ $hiding }) => $hiding ? fadeOut : 'none'} 0.35s ease forwards;
   pointer-events: ${({ $hiding }) => $hiding ? 'none' : 'auto'};
 `;
 
-const LogoImg = styled.img`
-  width: 72px;
-  height: 72px;
-  animation: ${spin} 1.2s linear infinite;
-  filter: drop-shadow(0 0 20px rgba(58, 123, 255, 0.25));
+const BarTrack = styled.div`
+  width: 168px;
+  height: 12px;
+  padding: 2px;
+  border: 2px solid ${({ theme }) => theme.colors.border};
+  border-radius: ${({ theme }) => theme.radius.pill};
+  background: ${({ theme }) => theme.colors.bg.input};
+  box-shadow: ${({ theme }) => theme.shadow.sm};
+  overflow: hidden;
 `;
 
-const LogoText = styled.h1`
-  font-size: 32px;
-  font-weight: 700;
-  color: ${({ theme }) => theme.colors.primary.echoBlue};
-  letter-spacing: -0.5px;
-  animation: ${fadeIn} 0.5s ease forwards;
+const BarFill = styled.div`
+  height: 100%;
+  width: 0%;
+  border-radius: ${({ theme }) => theme.radius.pill};
+  background: ${({ theme }) => theme.colors.primary.echoBlue};
+  animation: ${fill} 0.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 `;
 
 const Text = styled.p`
   font-size: ${({ theme }) => theme.font.size.sm};
+  letter-spacing: 0.6px;
   color: ${({ theme }) => theme.colors.text.secondary};
-  animation: ${pulse} 1.5s ease-in-out infinite;
+  animation: ${pulse} 1.6s ease-in-out infinite;
 `;
 
 interface LoadingScreenProps {
@@ -62,9 +70,11 @@ interface LoadingScreenProps {
 export default function LoadingScreen({ visible }: LoadingScreenProps) {
   return (
     <Wrapper $hiding={!visible}>
-      <LogoImg src="/echoza-logo.svg" alt="Echoza" />
-      <LogoText>Echoza</LogoText>
-      <Text>Loading...</Text>
+      <LogoMark size={56} />
+      <Text>one sec...</Text>
+      <BarTrack>
+        <BarFill />
+      </BarTrack>
     </Wrapper>
   );
 }

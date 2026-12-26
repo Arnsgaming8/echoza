@@ -14,46 +14,67 @@ interface ButtonProps {
 const variants = {
   primary: css`
     background: ${({ theme }) => theme.colors.primary.echoBlue};
-    color: white;
+    color: ${({ theme }) => theme.colors.primary.softWhite};
+    border-color: ${({ theme }) => theme.colors.border};
+    box-shadow: ${({ theme }) => theme.shadow.sm};
     &:hover:not(:disabled) {
-      filter: brightness(1.1);
-      box-shadow: ${({ theme }) => theme.shadow.glow};
+      transform: translate(-1px, -1px);
+      box-shadow: ${({ theme }) => theme.shadow.md};
+    }
+    &:active:not(:disabled) {
+      transform: translate(2px, 2px);
+      box-shadow: none;
     }
   `,
   secondary: css`
-    background: ${({ theme }) => theme.colors.bg.hover};
+    background: ${({ theme }) => theme.colors.bg.card};
     color: ${({ theme }) => theme.colors.text.primary};
+    border-color: ${({ theme }) => theme.colors.border};
+    box-shadow: ${({ theme }) => theme.shadow.sm};
     &:hover:not(:disabled) {
-      background: ${({ theme }) => theme.colors.border};
+      transform: translate(-1px, -1px);
+      box-shadow: ${({ theme }) => theme.shadow.md};
+    }
+    &:active:not(:disabled) {
+      transform: translate(2px, 2px);
+      box-shadow: none;
     }
   `,
   ghost: css`
     background: transparent;
     color: ${({ theme }) => theme.colors.text.primary};
+    border-color: transparent;
     &:hover:not(:disabled) {
       background: ${({ theme }) => theme.colors.bg.hover};
     }
   `,
   danger: css`
     background: ${({ theme }) => theme.colors.danger};
-    color: white;
+    color: ${({ theme }) => theme.colors.primary.softWhite};
+    border-color: ${({ theme }) => theme.colors.border};
+    box-shadow: ${({ theme }) => theme.shadow.sm};
     &:hover:not(:disabled) {
-      filter: brightness(1.1);
+      transform: translate(-1px, -1px);
+      box-shadow: ${({ theme }) => theme.shadow.md};
+    }
+    &:active:not(:disabled) {
+      transform: translate(2px, 2px);
+      box-shadow: none;
     }
   `,
 };
 
 const sizes = {
   sm: css`
-    padding: 6px 14px;
+    padding: 5px 12px;
     font-size: ${({ theme }) => theme.font.size.sm};
   `,
   md: css`
-    padding: 10px 20px;
+    padding: 9px 18px;
     font-size: ${({ theme }) => theme.font.size.md};
   `,
   lg: css`
-    padding: 14px 28px;
+    padding: 13px 26px;
     font-size: ${({ theme }) => theme.font.size.lg};
   `,
 };
@@ -67,15 +88,20 @@ const StyledButton = styled.button<{
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border-radius: ${({ theme }) => theme.radius.md};
-  font-weight: ${({ theme }) => theme.font.weight.semibold};
-  transition: all ${({ theme }) => theme.transition};
+  border-radius: ${({ theme }) => theme.radius.sm};
+  border: 1.5px solid transparent;
+  font-weight: ${({ theme }) => theme.font.weight.medium};
+  letter-spacing: 0.2px;
+  transition: transform ${({ theme }) => theme.transition},
+              box-shadow ${({ theme }) => theme.transition},
+              background ${({ theme }) => theme.transition};
   width: ${({ $fullWidth }) => ($fullWidth ? '100%' : 'auto')};
   white-space: nowrap;
 
   &:disabled {
-    opacity: 0.5;
+    opacity: 0.45;
     cursor: not-allowed;
+    box-shadow: none;
   }
 
   ${({ $variant }) => variants[$variant as keyof typeof variants]}

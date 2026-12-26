@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import styled from 'styled-components';
 import { apiUrl } from '../utils/api';
+import { LogoMark } from './common';
 
 const Overlay = styled.div`
   position: fixed;
@@ -16,9 +17,14 @@ const Overlay = styled.div`
   text-align: center;
 `;
 
-const Logo = styled.img`
-  width: 52px;
-  height: 52px;
+const Logo = styled.div`
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-family: ${({ theme }) => theme.font.display};
+  font-size: 28px;
+  color: ${({ theme }) => theme.colors.text.primary};
+  letter-spacing: 0.6px;
 `;
 
 const Message = styled.p`
@@ -63,9 +69,9 @@ export default function DbPausedOverlay({ children }: { children: React.ReactNod
 
         if (isPaused && !notified && 'Notification' in window && Notification.permission === 'granted') {
           notified = true;
-          new Notification('Echoza — Database Paused', {
+          new Notification('Echoza. Database Paused', {
             body: 'Please contact the Developer: 319-359-5613',
-            icon: '/icon-192-v2.png',
+            icon: '/icon-192.png',
           });
         }
       } catch {
@@ -85,7 +91,7 @@ export default function DbPausedOverlay({ children }: { children: React.ReactNod
   if (paused) {
     return (
       <Overlay>
-        <Logo src="/echoza-logo.svg" alt="Echoza" />
+        <Logo><LogoMark size={22} />Echoza</Logo>
         <Message>
           Database is paused.
           <br />

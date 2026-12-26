@@ -22,33 +22,40 @@ const Wrapper = styled.div`
 `;
 
 const Label = styled.label`
-  font-size: ${({ theme }) => theme.font.size.sm};
+  font-size: ${({ theme }) => theme.font.size.xs};
   font-weight: ${({ theme }) => theme.font.weight.medium};
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
   color: ${({ theme }) => theme.colors.text.secondary};
 `;
 
 const StyledInput = styled.input<{ $hasError?: boolean }>`
-  padding: 12px 16px;
+  padding: 11px 12px;
   border-radius: ${({ theme }) => theme.radius.sm};
-  background: ${({ theme }) => theme.colors.bg.input};
+  background: ${({ theme }) => theme.colors.bg.card};
   color: ${({ theme }) => theme.colors.text.primary};
+  font-family: ${({ theme }) => theme.font.family};
   font-size: ${({ theme }) => theme.font.size.md};
   border: 1.5px solid ${({ theme, $hasError }) =>
     $hasError ? theme.colors.danger : theme.colors.border};
-  transition: all ${({ theme }) => theme.transition};
+  box-shadow: ${({ theme }) => theme.shadow.sm};
+  transition: box-shadow ${({ theme }) => theme.transition},
+              transform ${({ theme }) => theme.transition};
 
   &::placeholder {
     color: ${({ theme }) => theme.colors.secondary.warmGray};
   }
 
   &:focus {
-    border-color: ${({ theme }) => theme.colors.primary.echoBlue};
-    box-shadow: 0 0 0 3px ${({ theme }) => theme.colors.primary.echoBlue}22;
+    transform: translate(-1px, -1px);
+    box-shadow: ${({ theme }) => theme.shadow.md};
+    outline: none;
   }
 
   &:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+    box-shadow: none;
   }
 `;
 

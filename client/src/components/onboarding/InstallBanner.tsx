@@ -333,7 +333,7 @@ export default function InstallBanner() {
           <BrowserBadge>{BrowserBadgeIcon} {browserName}</BrowserBadge>
           <Title>Install Echoza</Title>
           <Subtitle>
-            Add Echoza to your device for the fastest experience — instant open, push notifications, and works offline.
+            Add Echoza to your device for the fastest experience. Instant open, push notifications, and works offline.
           </Subtitle>
 
           {browser === 'firefox' && (
@@ -429,7 +429,7 @@ export default function InstallBanner() {
           <Handle />
           <Title>📌 Pin Echoza to Taskbar</Title>
           <Subtitle>
-            Keep Echoza one click away — pin it to your taskbar for instant access.
+            Keep Echoza one click away. Pin it to your taskbar for instant access.
           </Subtitle>
 
           <Step>

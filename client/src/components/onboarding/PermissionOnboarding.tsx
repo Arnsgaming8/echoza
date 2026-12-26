@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import styled, { keyframes } from 'styled-components';
 import { FiBell, FiCamera, FiMic, FiCheck, FiX, FiSkipForward, FiCheckCircle } from 'react-icons/fi';
 import { isIOS, isIOSStandalone } from '../../utils/iosCapability';
+import { LogoMark } from '../common';
 
 const fadeIn = keyframes`
   from { opacity: 0; }
@@ -52,12 +53,15 @@ const Header = styled.div`
   text-align: center;
 `;
 
-const Logo = styled.img`
-  width: 56px;
-  height: 56px;
-  display: block;
-  margin: 0 auto 16px;
-  filter: drop-shadow(0 4px 16px rgba(58, 123, 255, 0.3));
+const Logo = styled.div`
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: ${({ theme }) => theme.font.display};
+  font-size: 25px;
+  color: ${({ theme }) => theme.colors.text.primary};
+  letter-spacing: 0.6px;
+  margin-bottom: 14px;
 `;
 
 const Title = styled.h2`
@@ -105,22 +109,24 @@ const StepCard = styled.div<{ $state: 'pending' | 'active' | 'granted' | 'denied
 const StepIcon = styled.div<{ $state: 'pending' | 'active' | 'granted' | 'denied' | 'skipped' }>`
   width: 40px;
   height: 40px;
-  border-radius: 12px;
+  border-radius: ${({ theme }) => theme.radius.sm};
+  border: 1.5px solid ${({ $state, theme }) =>
+    $state === 'active' ? theme.colors.border : `${theme.colors.border}44`};
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   font-size: 18px;
   background: ${({ $state, theme }) =>
-    $state === 'granted' ? 'rgba(34, 197, 94, 0.15)'
-    : $state === 'denied' ? 'rgba(239, 68, 68, 0.15)'
-    : $state === 'active' ? `${theme.colors.primary.echoBlue}15`
-    : `${theme.colors.primary.echoBlue}08`};
-  color: ${({ $state }) =>
-    $state === 'granted' ? '#22C55E'
-    : $state === 'denied' ? '#EF4444'
-    : $state === 'active' ? '#3A7BFF'
-    : '#A7A9B0'};
+    $state === 'granted' ? 'rgba(46, 107, 94, 0.14)'
+    : $state === 'denied' ? `${theme.colors.danger}18`
+    : $state === 'active' ? theme.colors.bg.card
+    : 'transparent'};
+  color: ${({ $state, theme }) =>
+    $state === 'granted' ? theme.colors.secondary.mintGlow
+    : $state === 'denied' ? theme.colors.danger
+    : $state === 'active' ? theme.colors.primary.echoBlue
+    : theme.colors.secondary.warmGray};
 `;
 
 const StepInfo = styled.div`
@@ -143,16 +149,16 @@ const StepDesc = styled.div`
 const StepBadge = styled.div<{ $kind: 'granted' | 'denied' | 'skipped' | 'pending' }>`
   font-size: 11px;
   font-weight: 700;
-  padding: 3px 10px;
-  border-radius: 999px;
-  letter-spacing: 0.3px;
+  padding: 3px 8px;
+  border-radius: ${({ theme }) => theme.radius.sm};
+  letter-spacing: 0.5px;
   text-transform: uppercase;
-  color: white;
-  background: ${({ $kind }) =>
-    $kind === 'granted' ? '#22C55E'
-    : $kind === 'denied' ? '#EF4444'
-    : $kind === 'skipped' ? '#6B7280'
-    : '#D1D5DB'};
+  color: ${({ theme }) => theme.colors.primary.softWhite};
+  background: ${({ $kind, theme }) =>
+    $kind === 'granted' ? theme.colors.secondary.mintGlow
+    : $kind === 'denied' ? theme.colors.danger
+    : $kind === 'skipped' ? theme.colors.secondary.warmGray
+    : theme.colors.secondary.warmGray};
   animation: ${({ $kind }) => $kind === 'granted' ? checkPop : 'none'} 0.4s cubic-bezier(0.16, 1, 0.3, 1);
 `;
 
@@ -442,10 +448,10 @@ export default function PermissionOnboarding() {
         ) : (
           <>
             <Header>
-              <Logo src="/echoza-logo.svg" alt="Echoza" />
+              <Logo><LogoMark size={24} />Echoza</Logo>
               <Title>Enable features</Title>
               <Subtitle>
-                Grant permissions to get the most out of Echoza — messages, calls, and notifications.
+                Grant permissions to get the most out of Echoza. Messages, calls, and notifications.
               </Subtitle>
             </Header>
 
@@ -466,8 +472,8 @@ export default function PermissionOnboarding() {
                   <StepDesc>
                     {notifBadge === 'pending' && 'Get alerted when you receive messages or calls'}
                     {notifBadge === 'granted' && 'You\'ll receive message and call alerts'}
-                    {notifBadge === 'denied' && 'Permission blocked — enable in browser settings'}
-                    {notifBadge === 'skipped' && 'Skipped — enable anytime in Settings'}
+                    {notifBadge === 'denied' && 'Permission blocked. Enable in browser settings.'}
+                    {notifBadge === 'skipped' && 'Skipped. Enable anytime in Settings.'}
                   </StepDesc>
                 </StepInfo>
                 <StepBadge $kind={notifBadge}>
@@ -494,8 +500,8 @@ export default function PermissionOnboarding() {
                   <StepDesc>
                     {camBadge === 'pending' && 'Required for audio and video calls'}
                     {camBadge === 'granted' && 'Audio and video calls are ready'}
-                    {camBadge === 'denied' && 'Permission blocked — enable in browser settings'}
-                    {camBadge === 'skipped' && 'Skipped — enable anytime in Settings'}
+                    {camBadge === 'denied' && 'Permission blocked. Enable in browser settings.'}
+                    {camBadge === 'skipped' && 'Skipped. Enable anytime in Settings.'}
                   </StepDesc>
                 </StepInfo>
                 <StepBadge $kind={camBadge}>
