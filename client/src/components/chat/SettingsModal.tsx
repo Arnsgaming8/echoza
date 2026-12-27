@@ -226,22 +226,36 @@ const ProfileLabel = styled.div`
   color: ${({ theme }) => theme.colors.text.secondary};
 `;
 
-const LogoutBtn = styled.button`
+const LogoutWideBtn = styled.button`
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: ${({ theme }) => theme.radius.round};
-  border: 1px solid ${({ theme }) => theme.colors.primary.echoBlue};
-  background: ${({ theme }) =>
-    theme.mode === 'dark' ? 'rgba(226, 104, 63, 0.14)' : 'rgba(179, 52, 28, 0.08)'};
-  color: ${({ theme }) => theme.colors.primary.echoBlue};
+  gap: 8px;
+  width: 100%;
+  padding: 9px 18px;
+  margin-bottom: ${({ theme }) => theme.spacing.sm};
+  border-radius: ${({ theme }) => theme.radius.sm};
+  border: 1.5px solid ${({ theme }) => theme.colors.border};
+  background: #FFFFFF;
+  color: #17130E;
+  font-family: inherit;
+  font-size: ${({ theme }) => theme.font.size.md};
+  font-weight: ${({ theme }) => theme.font.weight.medium};
+  letter-spacing: 0.2px;
+  box-shadow: ${({ theme }) => theme.shadow.sm};
   cursor: pointer;
+  white-space: nowrap;
+  transition: transform ${({ theme }) => theme.transition},
+              box-shadow ${({ theme }) => theme.transition};
 
   &:hover {
-    background: ${({ theme }) =>
-      theme.mode === 'dark' ? 'rgba(226, 104, 63, 0.24)' : 'rgba(179, 52, 28, 0.16)'};
+    transform: translate(-1px, -1px);
+    box-shadow: ${({ theme }) => theme.shadow.md};
+  }
+
+  &:active {
+    transform: translate(2px, 2px);
+    box-shadow: none;
   }
 `;
 
@@ -927,9 +941,6 @@ export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
                   <FiCamera size={13} /> Change photo
                 </ChangePhotoBtn>
               </ProfileInfo>
-              <LogoutBtn onClick={() => { if (window.confirm('Log out of Echoza?')) logout(); }} title="Log out">
-                <FiLogOut />
-              </LogoutBtn>
             </ProfileRow>
             <HiddenInput ref={fileInputRef} type="file" accept="image/*" onChange={handlePhotoChange} />
             <ProfileForm>
@@ -1063,6 +1074,9 @@ export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
                 Manage your account settings. Deleting your account is permanent
                 and cannot be undone.
               </SectionDesc>
+              <LogoutWideBtn onClick={() => { if (window.confirm('Log out of Echoza?')) logout(); }}>
+                <FiLogOut /> Log out
+              </LogoutWideBtn>
               <Button
                 variant="danger"
                 onClick={() => setStep('confirm')}
