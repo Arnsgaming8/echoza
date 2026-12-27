@@ -321,7 +321,7 @@ export default function Login() {
   const [forgotOpen, setForgotOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [qrScanMode, setQrScanMode] = useState(false);
-  const { login, isAuthenticated } = useAuth();
+  const { login, isAuthenticated, postAuthRedirect } = useAuth();
   
   
   
@@ -334,6 +334,7 @@ export default function Login() {
   const postLoginRedirect = nextParam && !nextParam.startsWith('/login')
     ? nextParam
     : '/dashboard';
+  const signedInTarget = postAuthRedirect || postLoginRedirect;
 
   useEffect(() => {
     loadRecaptchaV3();
@@ -341,9 +342,9 @@ export default function Login() {
 
   useEffect(() => {
     if (isAuthenticated && (window.navigator as any).standalone) {
-      window.location.href = postLoginRedirect;
+      window.location.href = signedInTarget;
     }
-  }, [isAuthenticated, postLoginRedirect]);
+  }, [isAuthenticated, signedInTarget]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -391,7 +392,7 @@ export default function Login() {
         return;
       }
 
-      login(data.user);
+      login(data.user, postLoginRedirect);
     } catch {
       setServerError('Connection error. Please try again.');
     } finally {
@@ -402,7 +403,7 @@ export default function Login() {
   const sessionParam = searchParams.get('session');
 
   if (isAuthenticated && !(window.navigator as any).standalone) {
-    return <Navigate to={postLoginRedirect} replace />;
+    return <Navigate to={signedInTarget} replace />;
   }
 
   if (sessionParam) {
@@ -509,7 +510,7 @@ export default function Login() {
         <ForgotPasswordModal
           onClose={() => setForgotOpen(false)}
           onSuccess={(user) => {
-            login(user);
+            login(user, postLoginRedirect);
             setForgotOpen(false);
           }}
         />
@@ -518,7 +519,7 @@ export default function Login() {
         <AdminModal
           onClose={() => setAdminOpen(false)}
           onSuccess={(user) => {
-            login(user);
+            login(user, '/dashboard');
             setAdminOpen(false);
           }}
         />

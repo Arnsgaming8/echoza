@@ -1,4 +1,5 @@
-import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
+import { useLocation } from 'react-router-dom';
 import { apiUrl } from '../utils/api';
 
 interface User {
@@ -11,12 +12,13 @@ interface User {
 
 interface AuthContextType {
   user: User | null;
-  login: (user: User) => void;
+  login: (user: User, redirectTo?: string) => void;
   logout: () => void;
   updateUser: (updates: Partial<User>) => void;
   isAuthenticated: boolean;
   authLoading: boolean;
   authGeneration: number;
+  postAuthRedirect: string | null;
 }
 
 const AuthContext = createContext<AuthContextType>({
@@ -27,6 +29,7 @@ const AuthContext = createContext<AuthContextType>({
   isAuthenticated: false,
   authLoading: true,
   authGeneration: 0,
+  postAuthRedirect: null,
 });
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -63,9 +66,21 @@ async function refreshSession(): Promise<{ user: User | null; unauthorized: bool
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const location = useLocation();
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authGeneration, setAuthGeneration] = useState(0);
+  const [postAuthRedirect, setPostAuthRedirect] = useState<string | null>(null);
+  const authRedirectOriginRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!postAuthRedirect || authRedirectOriginRef.current === null) return;
+    const here = location.pathname + location.search;
+    if (here !== authRedirectOriginRef.current) {
+      setPostAuthRedirect(null);
+      authRedirectOriginRef.current = null;
+    }
+  }, [location.pathname, location.search, postAuthRedirect]);
 
   useEffect(() => {
     let cancelled = false;
@@ -144,7 +159,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [user?.id]);
 
-  const login = (newUser: User) => {
+  const login = (newUser: User, redirectTo?: string) => {
+    authRedirectOriginRef.current = location.pathname + location.search;
+    setPostAuthRedirect(redirectTo ?? null);
     setUser(newUser);
     setAuthLoading(false);
     setAuthGeneration(g => g + 1);
@@ -206,6 +223,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }).catch(() => {});
     }
 
+    setPostAuthRedirect(null);
+    authRedirectOriginRef.current = null;
     setUser(null);
     setAuthLoading(false);
     setAuthGeneration(g => g + 1);
@@ -220,7 +239,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, login, logout, updateUser, isAuthenticated: !!user, authLoading, authGeneration }}
+      value={{ user, login, logout, updateUser, isAuthenticated: !!user, authLoading, authGeneration, postAuthRedirect }}
     >
       {children}
     </AuthContext.Provider>
