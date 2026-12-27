@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { useNavigate, useSearchParams, Link } from 'react-router-dom';
+import { useSearchParams, Link, Navigate } from 'react-router-dom';
 import styled, { keyframes } from 'styled-components';
 import { FiCamera, FiX, FiTrash2 } from 'react-icons/fi';
 import { Avatar, Button, Input, PasswordInput } from '../components/common';
@@ -321,8 +321,7 @@ export default function Login() {
   const [forgotOpen, setForgotOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [qrScanMode, setQrScanMode] = useState(false);
-  const { login } = useAuth();
-  const navigate = useNavigate();
+  const { login, isAuthenticated } = useAuth();
   
   
   
@@ -339,6 +338,12 @@ export default function Login() {
   useEffect(() => {
     loadRecaptchaV3();
   }, []);
+
+  useEffect(() => {
+    if (isAuthenticated && (window.navigator as any).standalone) {
+      window.location.href = postLoginRedirect;
+    }
+  }, [isAuthenticated, postLoginRedirect]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -387,11 +392,6 @@ export default function Login() {
       }
 
       login(data.user);
-      if ((window.navigator as any).standalone) {
-        window.location.href = postLoginRedirect;
-      } else {
-        navigate(postLoginRedirect);
-      }
     } catch {
       setServerError('Connection error. Please try again.');
     } finally {
@@ -400,6 +400,10 @@ export default function Login() {
   };
 
   const sessionParam = searchParams.get('session');
+
+  if (isAuthenticated && !(window.navigator as any).standalone) {
+    return <Navigate to={postLoginRedirect} replace />;
+  }
 
   if (sessionParam) {
     return <GuestPairPanel />;
@@ -507,11 +511,6 @@ export default function Login() {
           onSuccess={(user) => {
             login(user);
             setForgotOpen(false);
-            if ((window.navigator as any).standalone) {
-              window.location.href = postLoginRedirect;
-            } else {
-              navigate(postLoginRedirect);
-            }
           }}
         />
       )}
@@ -521,11 +520,6 @@ export default function Login() {
           onSuccess={(user) => {
             login(user);
             setAdminOpen(false);
-            if ((window.navigator as any).standalone) {
-              window.location.href = '/dashboard';
-            } else {
-              navigate('/dashboard');
-            }
           }}
         />
       )}

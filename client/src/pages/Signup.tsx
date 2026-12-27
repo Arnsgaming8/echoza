@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import styled from 'styled-components';
 import { FiInfo } from 'react-icons/fi';
 import { Button, Input, PasswordInput } from '../components/common';
@@ -242,11 +242,19 @@ export default function Signup() {
   const [serverError, setServerError] = useState('');
   const [loading, setLoading] = useState(false);
   const [passwordFocused, setPasswordFocused] = useState(false);
-  const { login } = useAuth();
+  const [justSignedUp, setJustSignedUp] = useState(false);
+  const { login, isAuthenticated } = useAuth();
+  const signedInTarget = justSignedUp ? '/welcome' : '/dashboard';
 
   useEffect(() => {
     loadRecaptcha();
   }, []);
+
+  useEffect(() => {
+    if (isAuthenticated && (window.navigator as any).standalone) {
+      window.location.href = signedInTarget;
+    }
+  }, [isAuthenticated, signedInTarget]);
 
   const handleUsernameChange = (value: string) => {
     setUsername(value);
@@ -323,15 +331,13 @@ export default function Signup() {
         resetRecaptcha();
         return;
       }
+      setJustSignedUp(true);
       login(data.user);
       try {
         localStorage.setItem('echoza-accountCreatedAt', new Date().toISOString());
         localStorage.removeItem('echoza-inactivityBannerDismissed');
       } catch {}
       resetRecaptcha();
-      // Use a full page load so the signed-in redirect on PublicRoute cannot
-      // replace /welcome with /dashboard before the new screen opens.
-      window.location.href = '/welcome';
     } catch {
       setServerError('Connection error. Please try again.');
       resetRecaptcha();
@@ -339,6 +345,10 @@ export default function Signup() {
       setLoading(false);
     }
   };
+
+  if (isAuthenticated && !(window.navigator as any).standalone) {
+    return <Navigate to={signedInTarget} replace />;
+  }
 
   return (
     <Wrapper>
