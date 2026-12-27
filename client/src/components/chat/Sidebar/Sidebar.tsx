@@ -525,7 +525,7 @@ export default function Sidebar({
           </UserInfo>
           <ActionBtns>
             <IconBtn $wide onClick={onOpenSettings} title="Settings">
-              <FiSettings />
+              <FiSettings size={20} />
             </IconBtn>
             <CloseBtn onClick={onToggleSidebar}>
               <FiX />
