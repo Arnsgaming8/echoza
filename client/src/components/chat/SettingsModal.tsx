@@ -226,7 +226,7 @@ const ProfileLabel = styled.div`
   color: ${({ theme }) => theme.colors.text.secondary};
 `;
 
-const LogoutWideBtn = styled.button`
+const WideActionBtn = styled.button<{ $white?: boolean }>`
   display: flex;
   align-items: center;
   justify-content: center;
@@ -236,8 +236,8 @@ const LogoutWideBtn = styled.button`
   margin-bottom: ${({ theme }) => theme.spacing.sm};
   border-radius: ${({ theme }) => theme.radius.sm};
   border: 1.5px solid ${({ theme }) => theme.colors.border};
-  background: #FFFFFF;
-  color: #17130E;
+  background: ${({ $white, theme }) => ($white ? '#FFFFFF' : theme.colors.danger)};
+  color: ${({ $white, theme }) => ($white ? '#17130E' : theme.colors.primary.softWhite)};
   font-family: inherit;
   font-size: ${({ theme }) => theme.font.size.md};
   font-weight: ${({ theme }) => theme.font.weight.medium};
@@ -1074,16 +1074,12 @@ export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
                 Manage your account settings. Deleting your account is permanent
                 and cannot be undone.
               </SectionDesc>
-              <LogoutWideBtn onClick={() => { if (window.confirm('Log out of Echoza?')) logout(); }}>
+              <WideActionBtn onClick={() => { if (window.confirm('Log out of Echoza?')) logout(); }}>
                 <FiLogOut /> Log out
-              </LogoutWideBtn>
-              <Button
-                variant="danger"
-                onClick={() => setStep('confirm')}
-                fullWidth
-              >
+              </WideActionBtn>
+              <WideActionBtn $white onClick={() => setStep('confirm')}>
                 <FiTrash2 /> Delete account
-              </Button>
+              </WideActionBtn>
             </Section>
           ) : (
             <Section>
