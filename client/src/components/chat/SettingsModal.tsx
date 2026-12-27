@@ -910,29 +910,28 @@ export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
         </Header>
 
         <Body>
-          <ProfileRow>
-            <Avatar username={username || user?.username} src={avatarDraft} size={60} />
-            <ProfileInfo>
-              <ProfileName>
-                {username || 'User'}
-                <VerifiedBadge username={user?.username} />
-              </ProfileName>
-              <ProfileLabel>Your account</ProfileLabel>
-              <ChangePhotoBtn onClick={() => fileInputRef.current?.click()}>
-                <FiCamera size={13} /> Change photo
-              </ChangePhotoBtn>
-            </ProfileInfo>
-            <LogoutBtn onClick={() => { if (window.confirm('Log out of Echoza?')) logout(); }} title="Log out">
-              <FiLogOut />
-            </LogoutBtn>
-          </ProfileRow>
-          <HiddenInput ref={fileInputRef} type="file" accept="image/*" onChange={handlePhotoChange} />
-
           <Section>
             <SectionTitle>Edit Profile</SectionTitle>
             <SectionDesc>
               Change your photo, username, or recovery email.
             </SectionDesc>
+            <ProfileRow>
+              <Avatar username={username || user?.username} src={avatarDraft} size={60} />
+              <ProfileInfo>
+                <ProfileName>
+                  {username || 'User'}
+                  <VerifiedBadge username={user?.username} />
+                </ProfileName>
+                <ProfileLabel>Your account</ProfileLabel>
+                <ChangePhotoBtn onClick={() => fileInputRef.current?.click()}>
+                  <FiCamera size={13} /> Change photo
+                </ChangePhotoBtn>
+              </ProfileInfo>
+              <LogoutBtn onClick={() => { if (window.confirm('Log out of Echoza?')) logout(); }} title="Log out">
+                <FiLogOut />
+              </LogoutBtn>
+            </ProfileRow>
+            <HiddenInput ref={fileInputRef} type="file" accept="image/*" onChange={handlePhotoChange} />
             <ProfileForm>
               {profileSuccess && (
                 <SuccessMsg style={{ background: 'rgba(34, 197, 94, 0.1)', color: '#22C55E', marginBottom: 0 }}>
