@@ -284,8 +284,9 @@ async function main() {
   });
 
   
-  app.get('/uploads/*', (req, res) => {
-    const rel = (req.params as any)[0];
+  app.get('/uploads/*splat', (req, res) => {
+    const { splat } = req.params as unknown as { splat?: string[] };
+    const rel = Array.isArray(splat) ? splat.join('/') : '';
     if (!rel) {
       res.status(404).end();
       return;
@@ -590,7 +591,7 @@ async function main() {
       res.sendFile(join(clientDist, 'sw.js'));
     });
     app.use(express.static(clientDist, { maxAge: '1y', immutable: true, index: false }));
-    app.get('*', (req, res) => {
+    app.get('/{*splat}', (req, res) => {
       
       
       if (req.path.startsWith('/api/')) {

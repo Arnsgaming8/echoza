@@ -18,9 +18,9 @@
 
 <p align="center">
   <a href="https://react.dev"><img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" alt="React 19" /></a>
-  <a href="https://www.typescriptlang.org"><img src="https://img.shields.io/badge/TypeScript-5.6-3178C6?logo=typescript&logoColor=white" alt="TypeScript" /></a>
-  <a href="https://nodejs.org"><img src="https://img.shields.io/badge/Node.js-22-5FA04E?logo=nodedotjs&logoColor=white" alt="Node.js 22" /></a>
-  <a href="https://expressjs.com"><img src="https://img.shields.io/badge/Express-4-000000?logo=express&logoColor=white" alt="Express 4" /></a>
+  <a href="https://www.typescriptlang.org"><img src="https://img.shields.io/badge/TypeScript-7.1-3178C6?logo=typescript&logoColor=white" alt="TypeScript 7.1" /></a>
+  <a href="https://nodejs.org"><img src="https://img.shields.io/badge/Node.js-26-5FA04E?logo=nodedotjs&logoColor=white" alt="Node.js 26" /></a>
+  <a href="https://expressjs.com"><img src="https://img.shields.io/badge/Express-5-000000?logo=express&logoColor=white" alt="Express 5" /></a>
   <a href="https://socket.io"><img src="https://img.shields.io/badge/Socket.IO-4-010101?logo=socketdotio&logoColor=white" alt="Socket.IO 4" /></a>
   <a href="https://neon.tech"><img src="https://img.shields.io/badge/PostgreSQL-Neon-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL on Neon" /></a>
   <a href="https://www.cloudflare.com/developer-platform/r2/"><img src="https://img.shields.io/badge/Cloudflare-R2-F38020?logo=cloudflare&logoColor=white" alt="Cloudflare R2" /></a>
@@ -138,8 +138,8 @@ flowchart TD
 
 | Layer | Tools |
 | --- | --- |
-| Frontend | React 19, TypeScript, Vite 6, styled-components, React Router 7, Socket.IO client, `qrcode`, `qr-scanner` |
-| Backend | Node.js 22, TypeScript, Express 4, Socket.IO 4, `tsx`, `jsonwebtoken`, `bcryptjs`, `helmet`, `cors`, `express-rate-limit`, `compression` |
+| Frontend | React 19, TypeScript 7, Vite 6, styled-components, React Router 7, Socket.IO client, `qrcode`, `qr-scanner` |
+| Backend | Node.js 26, TypeScript 7, Express 5, Socket.IO 4, `tsx`, `jsonwebtoken`, `bcryptjs`, `helmet`, `cors`, `express-rate-limit`, `compression` |
 | Database | PostgreSQL (Neon) with `pg`; full schema in `server/schema.sql`, startup bootstrap adds newer columns/tables |
 | Storage | Local disk for files ≤ 10 MB; Cloudflare R2 via `@aws-sdk/client-s3` for files > 10 MB |
 | Media | `ffmpeg-static` (video/audio), `sharp` (images) |

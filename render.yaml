@@ -11,7 +11,7 @@ services:
     healthCheckPath: /api/health
     envVars:
       - key: NODE_VERSION
-        value: 22
+        value: 26
       - key: PORT
         value: 10000
       - key: JWT_SECRET
