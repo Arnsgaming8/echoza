@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import styled from 'styled-components';
 import { FiInfo } from 'react-icons/fi';
 import { Button, Input, PasswordInput } from '../components/common';
@@ -243,7 +243,6 @@ export default function Signup() {
   const [loading, setLoading] = useState(false);
   const [passwordFocused, setPasswordFocused] = useState(false);
   const { login } = useAuth();
-  const navigate = useNavigate();
 
   useEffect(() => {
     loadRecaptcha();
@@ -330,11 +329,9 @@ export default function Signup() {
         localStorage.removeItem('echoza-inactivityBannerDismissed');
       } catch {}
       resetRecaptcha();
-      if ((window.navigator as any).standalone) {
-        window.location.href = '/welcome';
-      } else {
-        navigate('/welcome');
-      }
+      // Use a full page load so the signed-in redirect on PublicRoute cannot
+      // replace /welcome with /dashboard before the new screen opens.
+      window.location.href = '/welcome';
     } catch {
       setServerError('Connection error. Please try again.');
       resetRecaptcha();
