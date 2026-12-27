@@ -1,0 +1,87 @@
+name: Deploy to Oracle
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  deployments: write
+
+concurrency:
+  group: deploy-oracle-master
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: master - echoza
+      url: https://echozachat.com
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            client/package-lock.json
+            server/package-lock.json
+
+      - name: Build client
+        working-directory: client
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Build server
+        working-directory: server
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx tsc -p tsconfig.json
+
+      - name: Package build artifacts
+        run: |
+          mkdir -p release/client release/server
+          cp -a client/dist release/client/dist
+          cp -a server/dist release/server/dist
+          tar -czf echoza-release.tar.gz -C release .
+
+      - name: Set up SSH
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$ORACLE_SSH_KEY" > ~/.ssh/oracle_deploy
+          chmod 600 ~/.ssh/oracle_deploy
+          ssh-keyscan -H "$ORACLE_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Upload release and deploy on Oracle server
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+        run: |
+          REMOTE_TARBALL="/tmp/echoza-release-${GITHUB_SHA}.tar.gz"
+          scp -i ~/.ssh/oracle_deploy -o StrictHostKeyChecking=yes \
+            echoza-release.tar.gz "${ORACLE_USER}@${ORACLE_HOST}:${REMOTE_TARBALL}"
+          ssh -i ~/.ssh/oracle_deploy -o StrictHostKeyChecking=yes \
+            "${ORACLE_USER}@${ORACLE_HOST}" \
+            "bash -s -- '${GITHUB_SHA}' '${REMOTE_TARBALL}'" < scripts/deploy-oracle-server.sh
+
+      - name: Verify public site
+        run: |
+          for i in $(seq 1 10); do
+            if curl -fsS --max-time 10 https://echozachat.com/api/health; then
+              echo
+              curl -fsS --max-time 10 -o /dev/null -w 'home status: %{http_code}\n' https://echozachat.com/
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "Public health check failed" >&2
+          exit 1

@@ -184,7 +184,7 @@ echoza/
 ├── turn/                         # coturn configuration and setup scripts
 ├── backup-uploads.sh             # daily backup cron for local uploads
 ├── watchdog.sh                   # process watchdog used by cron
-└── render.yaml                   # legacy Render blueprint (secrets scrubbed)
+└── render.yaml                   # legacy Render blueprint (auto-deploy off, secrets scrubbed)
 ```
 
 ---
@@ -306,6 +306,7 @@ All routes are under `/api` unless noted. Endpoints marked “Bearer” require 
 
 Production runs at [echozachat.com](https://echozachat.com) on an Oracle Cloud Ubuntu server behind nginx and PM2.
 
+- **Auto deploy**: `.github/workflows/deploy-oracle.yml` builds the client and server on GitHub Actions and deploys the build to the Oracle server over SSH on every push to `master`. It updates the `master - echoza` GitHub deployment with `https://echozachat.com`. The workflow needs repository secrets `ORACLE_HOST`, `ORACLE_USER`, and `ORACLE_SSH_KEY`. The server script is `scripts/deploy-oracle-server.sh`.
 - **PM2** runs the compiled backend from `server/dist/index.js` on port `3001`:
   ```bash
   cd server
@@ -340,7 +341,7 @@ Production runs at [echozachat.com](https://echozachat.com) on an Oracle Cloud U
 ## Security
 
 - Never commit real credentials or `.env` files. Keep secrets in `server/.env` (gitignored) and use `sync: false` placeholders in deploy blueprints.
-- `render.yaml` in this repository is a legacy Render blueprint that is not used in production. Its real values were replaced with `sync: false` placeholders, but earlier commits still contain the old values in public git history. Treat those values as exposed and rotate them.
+- `render.yaml` in this repository is a legacy Render blueprint that is not used in production. Auto-deploy is disabled there, but turn off Auto-Deploy for the Render service in the Render dashboard too if it still uses the repository. Its real values were replaced with `sync: false` placeholders, but earlier commits still contain the old values in public git history. Treat those values as exposed and rotate them.
 - Rotate at least: `JWT_SECRET`, `MESSAGE_ENC_KEY`, the PostgreSQL password, R2 access keys, VAPID keys, `RESEND_API_KEY`, `DISCORD_WEBHOOK_URL`, `ADMIN_SECRET`, and `TURN_SECRET` / TURN credentials.
 - `MESSAGE_ENC_KEY` encrypts message text at rest only. Transport security comes from HTTPS/WSS.
 

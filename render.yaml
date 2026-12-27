@@ -4,6 +4,8 @@ services:
     runtime: node
     repo: https://github.com/Arnsgaming8/echoza
     plan: free
+    # Production runs on the Oracle server. Stop Render auto-deploys on push.
+    autoDeployTrigger: "off"
     buildCommand: npm install --prefix client && npm run build --prefix client && npm install --prefix server
     startCommand: npm start --prefix server
     healthCheckPath: /api/health
