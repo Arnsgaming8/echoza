@@ -13,6 +13,7 @@ import PairingHost from '../pair/PairingHost';
 interface SettingsModalProps {
   socket: any;
   onClose: () => void;
+  focusAuthenticator?: boolean;
 }
 
 const shake = keyframes`
@@ -590,7 +591,7 @@ const CropTitle = styled.p`
 
 const LOCKED_USERNAMES = ['Arnav_Echoza', 'Adi'];
 
-export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
+export default function SettingsModal({ socket, onClose, focusAuthenticator }: SettingsModalProps) {
   const { user, logout, updateUser } = useAuth();
   const { isDark, toggleTheme } = useTheme();
   const [step, setStep] = useState<'initial' | 'confirm'>('initial');
@@ -616,6 +617,15 @@ export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
   const [totpError, setTotpError] = useState('');
   const [totpNotice, setTotpNotice] = useState('');
   const [totpBackupCodes, setTotpBackupCodes] = useState<string[] | null>(null);
+  const authSectionRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!focusAuthenticator) return;
+    const timer = setTimeout(() => {
+      authSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [focusAuthenticator]);
 
   const [username, setUsername] = useState(user?.username || '');
   const [avatarDraft, setAvatarDraft] = useState(user?.avatar || '');
@@ -1216,7 +1226,7 @@ export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
             </ProfileForm>
           </Section>
 
-          <Section>
+          <Section ref={authSectionRef}>
             <SectionTitle>Authenticator recovery</SectionTitle>
             <SectionDesc>
               Use Google Authenticator or another authenticator app to reset your password with a 6-digit code. This works when you cannot get an email code.

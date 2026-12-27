@@ -11,6 +11,7 @@ import GroupCallUI from '../components/call/GroupCallUI/GroupCallUI';
 import IncomingCall from '../components/call/IncomingCall/IncomingCall';
 import ConversationModal from '../components/chat/ConversationModal';
 import SettingsModal from '../components/chat/SettingsModal';
+import TotpReminderModal from '../components/TotpReminderModal';
 import PwaGuide from '../components/onboarding/PwaGuide';
 import InstallBanner from '../components/onboarding/InstallBanner';
 import PermissionOnboarding from '../components/onboarding/PermissionOnboarding';
@@ -491,6 +492,7 @@ export default function Dashboard() {
   const inGroupCallRef = useRef(false);
   const [showNewChat, setShowNewChat] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsFocusTotp, setSettingsFocusTotp] = useState(false);
   const [showSidebar, setShowSidebar] = useState(false);
   const [showInactivityBanner, setShowInactivityBanner] = useState(() => {
     try {
@@ -1970,7 +1972,7 @@ export default function Dashboard() {
         onDeleteChat={handleDeleteChat}
         onSearch={handleSearch}
         onAddChat={() => setShowNewChat(true)}
-        onOpenSettings={() => setShowSettings(true)}
+        onOpenSettings={() => { setSettingsFocusTotp(false); setShowSettings(true); }}
         showSidebar={showSidebar}
         onToggleSidebar={() => setShowSidebar(false)}
       />
@@ -2184,7 +2186,15 @@ export default function Dashboard() {
       {showSettings && (
         <SettingsModal
           socket={socket}
-          onClose={() => setShowSettings(false)}
+          focusAuthenticator={settingsFocusTotp}
+          onClose={() => { setShowSettings(false); setSettingsFocusTotp(false); }}
+        />
+      )}
+
+      {user?.id && (
+        <TotpReminderModal
+          userId={user.id}
+          onSetUp={() => { setSettingsFocusTotp(true); setShowSettings(true); }}
         />
       )}
 

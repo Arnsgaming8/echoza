@@ -664,6 +664,7 @@ export interface TotpStatus {
   enabled: boolean;
   backupCodesRemaining: number;
   requireLogin: boolean;
+  reminderDismissed: boolean;
 }
 
 function parseBackupCodes(raw: string | null): string[] {
@@ -775,8 +776,9 @@ export async function getTotpStatus(userId: string): Promise<TotpStatus | null> 
     totp_enabled: boolean;
     totp_backup_codes: string | null;
     totp_require_login: boolean;
+    totp_reminder_dismissed: boolean;
   }>(
-    `SELECT totp_enabled, totp_backup_codes, totp_require_login FROM profiles WHERE id = $1`,
+    `SELECT totp_enabled, totp_backup_codes, totp_require_login, totp_reminder_dismissed FROM profiles WHERE id = $1`,
     [userId],
   );
   if (!row) return null;
@@ -784,7 +786,16 @@ export async function getTotpStatus(userId: string): Promise<TotpStatus | null> 
     enabled: !!row.totp_enabled,
     backupCodesRemaining: row.totp_enabled ? parseBackupCodes(row.totp_backup_codes).length : 0,
     requireLogin: !!(row.totp_enabled && row.totp_require_login),
+    reminderDismissed: !!row.totp_reminder_dismissed,
   };
+}
+
+export async function dismissTotpReminder(userId: string): Promise<boolean> {
+  const row = await fetchOne<{ id: string }>(
+    `UPDATE profiles SET totp_reminder_dismissed = TRUE WHERE id = $1 RETURNING id`,
+    [userId],
+  );
+  return !!row;
 }
 
 export async function beginTotpSetup(

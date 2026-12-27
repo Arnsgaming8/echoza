@@ -16,6 +16,7 @@ import {
   enableTotp,
   disableTotp,
   setTotpRequireLogin,
+  dismissTotpReminder,
   resetPasswordWithAuthenticator,
 } from '../auth.js';
 import {
@@ -591,6 +592,25 @@ router.post('/totp/login-requirement', async (req: Request, res: Response) => {
   } catch (err: any) {
     console.error('[Auth] totp/login-requirement error:', err?.message || err);
     res.status(500).json({ error: 'Could not update the login requirement' });
+  }
+});
+
+router.post('/totp/reminder-dismiss', async (req: Request, res: Response) => {
+  const decoded = await getRequestAuth(req);
+  if (!decoded) {
+    res.status(401).json({ error: 'Not signed in' });
+    return;
+  }
+  try {
+    const updated = await dismissTotpReminder(decoded.userId);
+    if (!updated) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    res.json({ success: true });
+  } catch (err: any) {
+    console.error('[Auth] totp/reminder-dismiss error:', err?.message || err);
+    res.status(500).json({ error: 'Could not save reminder preference' });
   }
 });
 

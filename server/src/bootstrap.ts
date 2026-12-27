@@ -45,6 +45,9 @@ export async function bootstrapSchema(): Promise<void> {
   await fetchOne(
     `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS totp_last_used_step BIGINT`,
   );
+  await fetchOne(
+    `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS totp_reminder_dismissed BOOLEAN NOT NULL DEFAULT FALSE`,
+  );
 
   await fetchOne(
     `ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS device_id TEXT`,

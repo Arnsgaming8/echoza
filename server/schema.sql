@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS profiles (
   totp_require_login boolean NOT NULL DEFAULT false,
   totp_backup_codes text,
   totp_last_used_step bigint,
+  totp_reminder_dismissed boolean NOT NULL DEFAULT false,
   last_expiry_warned_at timestamptz,
   PRIMARY KEY (id)
 );
