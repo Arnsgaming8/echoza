@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import styled, { keyframes } from 'styled-components';
+import QRCode from 'qrcode';
 import { Avatar, Button, Input, PasswordInput, VerifiedBadge } from '../common';
-import { FiX, FiAlertTriangle, FiTrash2, FiBell, FiBellOff, FiSmartphone, FiLogOut, FiSun, FiMoon, FiCamera, FiCheck } from 'react-icons/fi';
+import { FiX, FiAlertTriangle, FiTrash2, FiBell, FiBellOff, FiSmartphone, FiLogOut, FiSun, FiMoon, FiCamera, FiCheck, FiShield } from 'react-icons/fi';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { apiUrl } from '../../utils/api';
@@ -256,6 +257,86 @@ const WideActionBtn = styled.button<{ $white?: boolean }>`
   &:active {
     transform: translate(2px, 2px);
     box-shadow: none;
+  }
+`;
+
+const TotpQrBox = styled.div`
+  display: flex;
+  justify-content: center;
+  padding: 12px;
+  background: #FFFFFF;
+  border: 1.5px solid ${({ theme }) => theme.colors.border};
+  border-radius: ${({ theme }) => theme.radius.md};
+  box-shadow: ${({ theme }) => theme.shadow.sm};
+  margin-bottom: 12px;
+`;
+
+const TotpQrImg = styled.img`
+  width: 190px;
+  height: 190px;
+  display: block;
+`;
+
+const TotpHelp = styled.p`
+  font-size: ${({ theme }) => theme.font.size.sm};
+  color: ${({ theme }) => theme.colors.text.secondary};
+  margin-bottom: 8px;
+  line-height: 1.5;
+`;
+
+const TotpSecretBox = styled.div`
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 14px;
+  letter-spacing: 1px;
+  word-break: break-all;
+  user-select: all;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  background: ${({ theme }) => theme.colors.bg.input};
+  border: 1px solid ${({ theme }) => theme.colors.border};
+  border-radius: ${({ theme }) => theme.radius.sm};
+  color: ${({ theme }) => theme.colors.text.primary};
+`;
+
+const TotpCodesGrid = styled.div`
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 12px;
+`;
+
+const TotpBackupCode = styled.div`
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 15px;
+  letter-spacing: 1px;
+  text-align: center;
+  padding: 8px 6px;
+  background: ${({ theme }) => theme.colors.bg.input};
+  border: 1px solid ${({ theme }) => theme.colors.border};
+  border-radius: ${({ theme }) => theme.radius.sm};
+  color: ${({ theme }) => theme.colors.text.primary};
+`;
+
+const TotpStatusRow = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  background: ${({ theme }) => theme.colors.bg.hover};
+  border-radius: ${({ theme }) => theme.radius.md};
+`;
+
+const TotpStatusText = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: ${({ theme }) => theme.font.size.sm};
+  color: ${({ theme }) => theme.colors.text.primary};
+
+  span {
+    font-size: ${({ theme }) => theme.font.size.xs};
+    color: ${({ theme }) => theme.colors.text.secondary};
   }
 `;
 
@@ -517,6 +598,13 @@ export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
   const [notifMsg, setNotifMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const [showPairing, setShowPairing] = useState(false);
+  const [totpStatus, setTotpStatus] = useState<{ enabled: boolean; backupCodesRemaining: number } | null>(null);
+  const [totpSetup, setTotpSetup] = useState<{ secret: string; qr: string } | null>(null);
+  const [totpCode, setTotpCode] = useState('');
+  const [totpBusy, setTotpBusy] = useState(false);
+  const [totpError, setTotpError] = useState('');
+  const [totpNotice, setTotpNotice] = useState('');
+  const [totpBackupCodes, setTotpBackupCodes] = useState<string[] | null>(null);
 
   const [username, setUsername] = useState(user?.username || '');
   const [avatarDraft, setAvatarDraft] = useState(user?.avatar || '');
@@ -568,6 +656,21 @@ export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
       .then(d => {
         if (cancelled || !d) return;
         if (d.email !== undefined) setEmail(d.email || '');
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(apiUrl('/api/auth/totp/status'), { credentials: 'same-origin' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => {
+        if (cancelled || !d) return;
+        setTotpStatus({
+          enabled: !!d.enabled,
+          backupCodesRemaining: Number(d.backupCodesRemaining) || 0,
+        });
       })
       .catch(() => {});
     return () => { cancelled = true; };
@@ -664,6 +767,105 @@ export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
       setNotifMsg({ kind: 'err', text: `Network error: ${err?.message || String(err)}` });
     } finally {
       setNotifBusy(false);
+    }
+  };
+
+  const startTotpSetup = async () => {
+    setTotpError('');
+    setTotpNotice('');
+    setTotpBackupCodes(null);
+    setTotpBusy(true);
+    try {
+      const res = await fetch(apiUrl('/api/auth/totp/setup'), {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.otpauthUrl || !data?.secret) {
+        setTotpError(data?.error || 'Could not start authenticator setup.');
+        return;
+      }
+      const qr = await QRCode.toDataURL(data.otpauthUrl, {
+        width: 220,
+        margin: 1,
+        color: { dark: '#17130E', light: '#FFFFFF' },
+      });
+      setTotpCode('');
+      setTotpSetup({ secret: data.secret, qr });
+    } catch {
+      setTotpError('Connection error. Please try again.');
+    } finally {
+      setTotpBusy(false);
+    }
+  };
+
+  const cancelTotpSetup = () => {
+    setTotpSetup(null);
+    setTotpCode('');
+    setTotpError('');
+  };
+
+  const confirmTotpSetup = async () => {
+    if (!totpSetup || totpBusy) return;
+    setTotpError('');
+    const clean = totpCode.replace(/\D/g, '');
+    if (clean.length !== 6) {
+      setTotpError('Enter the 6-digit code from your authenticator app.');
+      return;
+    }
+    setTotpBusy(true);
+    try {
+      const res = await fetch(apiUrl('/api/auth/totp/enable'), {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: clean }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !Array.isArray(data?.backupCodes)) {
+        setTotpError(data?.error || 'Could not turn on authenticator recovery.');
+        return;
+      }
+      setTotpSetup(null);
+      setTotpCode('');
+      setTotpBackupCodes(data.backupCodes);
+      setTotpStatus({ enabled: true, backupCodesRemaining: data.backupCodes.length });
+    } catch {
+      setTotpError('Connection error. Please try again.');
+    } finally {
+      setTotpBusy(false);
+    }
+  };
+
+  const dismissBackupCodes = () => {
+    setTotpBackupCodes(null);
+    setTotpNotice('Authenticator recovery is on.');
+  };
+
+  const turnOffTotp = async () => {
+    if (!window.confirm('Turn off authenticator recovery? Password resets will use email codes again.')) return;
+    setTotpError('');
+    setTotpNotice('');
+    setTotpBusy(true);
+    try {
+      const res = await fetch(apiUrl('/api/auth/totp/disable'), {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setTotpError(data?.error || 'Could not turn off authenticator recovery.');
+        return;
+      }
+      setTotpStatus({ enabled: false, backupCodesRemaining: 0 });
+      setTotpBackupCodes(null);
+      setTotpSetup(null);
+      setTotpCode('');
+      setTotpNotice('Authenticator recovery is off.');
+    } catch {
+      setTotpError('Connection error. Please try again.');
+    } finally {
+      setTotpBusy(false);
     }
   };
 
@@ -974,6 +1176,76 @@ export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
                 {profileSaving ? 'Saving...' : 'Save Profile'}
               </Button>
             </ProfileForm>
+          </Section>
+
+          <Section>
+            <SectionTitle>Authenticator recovery</SectionTitle>
+            <SectionDesc>
+              Use Google Authenticator or another authenticator app to reset your password with a 6-digit code. This works when you cannot get an email code.
+            </SectionDesc>
+            {totpError && <ErrorMsg style={{ textAlign: 'left', marginBottom: 12 }}>{totpError}</ErrorMsg>}
+            {totpNotice && (
+              <SuccessMsg style={{ background: 'rgba(34, 197, 94, 0.1)', color: '#22C55E' }}>
+                {totpNotice}
+              </SuccessMsg>
+            )}
+            {totpBackupCodes ? (
+              <>
+                <SuccessMsg style={{ background: 'rgba(34, 197, 94, 0.1)', color: '#22C55E' }}>
+                  Authenticator recovery is on. Save these backup codes. Each code works once. They will not be shown again.
+                </SuccessMsg>
+                <TotpCodesGrid>
+                  {totpBackupCodes.map(c => (
+                    <TotpBackupCode key={c}>{c}</TotpBackupCode>
+                  ))}
+                </TotpCodesGrid>
+                <Button variant="secondary" onClick={dismissBackupCodes} fullWidth>
+                  I saved my backup codes
+                </Button>
+              </>
+            ) : totpSetup ? (
+              <>
+                <TotpQrBox>
+                  <TotpQrImg src={totpSetup.qr} alt="Authenticator QR code" />
+                </TotpQrBox>
+                <TotpHelp>
+                  Scan this QR code in Google Authenticator. Or add this key by hand:
+                </TotpHelp>
+                <TotpSecretBox>{totpSetup.secret}</TotpSecretBox>
+                <Input
+                  label="6-digit code from the app"
+                  placeholder="000000"
+                  value={totpCode}
+                  onChange={v => setTotpCode(v.replace(/\D/g, '').slice(0, 6))}
+                  disabled={totpBusy}
+                />
+                <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                  <Button variant="secondary" onClick={cancelTotpSetup} disabled={totpBusy} fullWidth>
+                    Cancel
+                  </Button>
+                  <Button onClick={confirmTotpSetup} disabled={totpBusy || totpCode.length !== 6} fullWidth>
+                    {totpBusy ? 'Checking...' : 'Turn on'}
+                  </Button>
+                </div>
+              </>
+            ) : totpStatus?.enabled ? (
+              <TotpStatusRow>
+                <TotpStatusText>
+                  <strong>On</strong>
+                  <span>
+                    {totpStatus.backupCodesRemaining} backup{' '}
+                    {totpStatus.backupCodesRemaining === 1 ? 'code' : 'codes'} left
+                  </span>
+                </TotpStatusText>
+                <Button variant="secondary" size="sm" onClick={turnOffTotp} disabled={totpBusy}>
+                  Turn off
+                </Button>
+              </TotpStatusRow>
+            ) : (
+              <Button variant="primary" onClick={startTotpSetup} disabled={totpBusy} fullWidth>
+                <FiShield /> {totpBusy ? 'Loading...' : 'Set up authenticator'}
+              </Button>
+            )}
           </Section>
 
           <AppearanceRow>

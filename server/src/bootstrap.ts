@@ -27,6 +27,21 @@ export async function bootstrapSchema(): Promise<void> {
   await fetchOne(
     `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS reset_code_expires_at TIMESTAMPTZ`,
   );
+  await fetchOne(
+    `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS totp_secret_enc TEXT`,
+  );
+  await fetchOne(
+    `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS totp_pending_secret_enc TEXT`,
+  );
+  await fetchOne(
+    `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS totp_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
+  );
+  await fetchOne(
+    `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS totp_backup_codes TEXT`,
+  );
+  await fetchOne(
+    `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS totp_last_used_step BIGINT`,
+  );
 
   await fetchOne(
     `ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS device_id TEXT`,

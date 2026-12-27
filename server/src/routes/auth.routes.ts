@@ -11,6 +11,11 @@ import {
   resetPasswordWithCode,
   verifyResetCode,
   issueSessionForUser,
+  getTotpStatus,
+  beginTotpSetup,
+  enableTotp,
+  disableTotp,
+  resetPasswordWithAuthenticator,
 } from '../auth.js';
 import {
   REFRESH_COOKIE,
@@ -379,10 +384,18 @@ router.post('/forgot-password/send-code', authLimiter, async (req: Request, res:
   };
 
   try {
-    const profile = await fetchOne<{ id: string; username: string; email: string | null }>(
-      `SELECT id, username, email FROM profiles WHERE LOWER(username) = LOWER($1)`,
+    const profile = await fetchOne<{ id: string; username: string; email: string | null; totp_enabled: boolean }>(
+      `SELECT id, username, email, totp_enabled FROM profiles WHERE LOWER(username) = LOWER($1)`,
       [username.trim()],
     );
+    if (profile && profile.totp_enabled) {
+      res.json({
+        success: true,
+        method: 'authenticator',
+        message: 'Enter the code from your authenticator app.',
+      });
+      return;
+    }
     if (profile && profile.email) {
       const { plainCode } = await setPasswordResetCode(profile.id);
       const sent = await sendPasswordResetCode(profile.email, profile.username, plainCode);
@@ -415,11 +428,11 @@ router.post('/forgot-password/verify-code', authLimiter, async (req: Request, re
   }
 
   try {
-    const profile = await fetchOne<{ id: string }>(
-      `SELECT id FROM profiles WHERE LOWER(username) = LOWER($1)`,
+    const profile = await fetchOne<{ id: string; totp_enabled: boolean }>(
+      `SELECT id, totp_enabled FROM profiles WHERE LOWER(username) = LOWER($1)`,
       [username.trim()],
     );
-    if (!profile) {
+    if (!profile || profile.totp_enabled) {
       res.status(400).json({ error: 'invalid_or_expired_code' });
       return;
     }
@@ -446,6 +459,137 @@ router.post('/forgot-password/verify-code', authLimiter, async (req: Request, re
     res.json({ user: result.user });
   } catch (err: any) {
     console.error('[Auth] forgot-password/verify-code error:', err);
+    res.status(500).json({ error: 'Password reset failed' });
+  }
+});
+
+router.get('/totp/status', async (req: Request, res: Response) => {
+  const decoded = await getRequestAuth(req);
+  if (!decoded) {
+    res.status(401).json({ error: 'Not signed in' });
+    return;
+  }
+  try {
+    const status = await getTotpStatus(decoded.userId);
+    if (!status) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    res.json(status);
+  } catch (err: any) {
+    console.error('[Auth] totp/status error:', err?.message || err);
+    res.status(500).json({ error: 'Could not load authenticator status' });
+  }
+});
+
+router.post('/totp/setup', authLimiter, async (req: Request, res: Response) => {
+  const decoded = await getRequestAuth(req);
+  if (!decoded) {
+    res.status(401).json({ error: 'Not signed in' });
+    return;
+  }
+  try {
+    const setup = await beginTotpSetup(decoded.userId, decoded.username);
+    if (!setup) {
+      res.status(409).json({ error: 'Authenticator recovery is already on.' });
+      return;
+    }
+    res.json(setup);
+  } catch (err: any) {
+    console.error('[Auth] totp/setup error:', err?.message || err);
+    res.status(500).json({ error: 'Could not start authenticator setup' });
+  }
+});
+
+router.post('/totp/enable', authLimiter, async (req: Request, res: Response) => {
+  const decoded = await getRequestAuth(req);
+  if (!decoded) {
+    res.status(401).json({ error: 'Not signed in' });
+    return;
+  }
+  const { code } = req.body || {};
+  if (typeof code !== 'string' || !/^\d{6}$/.test(code.trim())) {
+    res.status(400).json({ error: 'Enter the 6-digit code from your authenticator app.' });
+    return;
+  }
+  try {
+    const result = await enableTotp(decoded.userId, code.trim());
+    if (!result.ok) {
+      if (result.error === 'invalid_code') {
+        res.status(400).json({ error: 'Invalid code. Check the code in your app and try again.' });
+      } else if (result.error === 'already_enabled') {
+        res.status(409).json({ error: 'Authenticator recovery is already on.' });
+      } else {
+        res.status(400).json({ error: 'Start authenticator setup first.' });
+      }
+      return;
+    }
+    res.json({ success: true, backupCodes: result.backupCodes });
+  } catch (err: any) {
+    console.error('[Auth] totp/enable error:', err?.message || err);
+    res.status(500).json({ error: 'Could not turn on authenticator recovery' });
+  }
+});
+
+router.post('/totp/disable', async (req: Request, res: Response) => {
+  const decoded = await getRequestAuth(req);
+  if (!decoded) {
+    res.status(401).json({ error: 'Not signed in' });
+    return;
+  }
+  try {
+    await disableTotp(decoded.userId);
+    res.json({ success: true });
+  } catch (err: any) {
+    console.error('[Auth] totp/disable error:', err?.message || err);
+    res.status(500).json({ error: 'Could not turn off authenticator recovery' });
+  }
+});
+
+router.post('/forgot-password/reset-with-authenticator', authLimiter, async (req: Request, res: Response) => {
+  const { username, code, new_password } = (req.body || {}) as {
+    username?: string;
+    code?: string;
+    new_password?: string;
+  };
+  if (!username || typeof username !== 'string' || !code || typeof code !== 'string') {
+    res.status(400).json({ error: 'Username and code required' });
+    return;
+  }
+  if (!new_password || typeof new_password !== 'string' || new_password.trim().length < 8) {
+    res.status(400).json({ error: 'Password must be at least 8 characters' });
+    return;
+  }
+  try {
+    const profile = await fetchOne<{ id: string }>(
+      `SELECT id FROM profiles WHERE LOWER(username) = LOWER($1) AND totp_enabled = TRUE`,
+      [username.trim()],
+    );
+    if (!profile) {
+      res.status(400).json({ error: 'invalid_or_expired_code' });
+      return;
+    }
+    const result = await resetPasswordWithAuthenticator(profile.id, code, new_password);
+    if (!result.ok) {
+      if (result.reason === 'locked') {
+        res.status(429).json({ error: 'Too many attempts. Try again later.' });
+        return;
+      }
+      res.status(400).json({
+        error:
+          result.reason === 'password_too_short'
+            ? 'Password must be at least 8 characters'
+            : 'invalid_or_expired_code',
+      });
+      return;
+    }
+    setSessionCookies(req, res, {
+      access_token: result.access,
+      refresh_token: result.refresh,
+    });
+    res.json({ user: result.user });
+  } catch (err: any) {
+    console.error('[Auth] forgot-password/reset-with-authenticator error:', err?.message || err);
     res.status(500).json({ error: 'Password reset failed' });
   }
 });

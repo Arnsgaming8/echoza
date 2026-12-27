@@ -504,6 +504,7 @@ export default function Login() {
 type ForgotStep =
   | { kind: 'enter-username' }
   | { kind: 'enter-code'; username: string }
+  | { kind: 'enter-authenticator'; username: string }
   | { kind: 'enter-new-password'; username: string; code: string }
   | { kind: 'submitting'; username: string; code: string };
 
@@ -517,6 +518,7 @@ function ForgotPasswordModal({
   const [step, setStep] = useState<ForgotStep>({ kind: 'enter-username' });
   const [username, setUsername] = useState('');
   const [code, setCode] = useState('');
+  const [authenticatorCode, setAuthenticatorCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [stepError, setStepError] = useState('');
@@ -543,6 +545,13 @@ function ForgotPasswordModal({
         return;
       }
       setCode('');
+      if (data?.method === 'authenticator') {
+        setAuthenticatorCode('');
+        setNewPassword('');
+        setConfirmPassword('');
+        setStep({ kind: 'enter-authenticator', username: cleanUsername });
+        return;
+      }
       setStep({ kind: 'enter-code', username: cleanUsername });
     } catch {
       setStepError('Connection error. Please try again.');
@@ -634,6 +643,54 @@ function ForgotPasswordModal({
     }
   };
 
+  const handleResetWithAuthenticator = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStepError('');
+    if (step.kind !== 'enter-authenticator') return;
+    const cleanCode = authenticatorCode.trim();
+    const compactCode = cleanCode.replace(/[^a-zA-Z0-9]/g, '');
+    const isTotp = /^\d{6}$/.test(cleanCode);
+    const isBackup = compactCode.length === 8 && /^[a-zA-Z0-9]+$/.test(compactCode);
+    if (!isTotp && !isBackup) {
+      setStepError('Enter the 6-digit code from your app or one of your backup codes.');
+      return;
+    }
+    if (newPassword.length < 8) {
+      setStepError('Password must be at least 8 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setStepError('Passwords do not match.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch(apiUrl('/api/auth/forgot-password/reset-with-authenticator'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: step.username,
+          code: cleanCode,
+          new_password: newPassword.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.user) {
+        onSuccess(data.user);
+        return;
+      }
+      setStepError(
+        data?.error === 'invalid_or_expired_code'
+          ? 'That code is invalid or expired. Check the code in your app and try again.'
+          : (data?.error || 'Could not reset password. Please try again.'),
+      );
+    } catch {
+      setStepError('Connection error. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const isFinalStep = step.kind === 'submitting';
   const busy = loading || isFinalStep;
 
@@ -650,8 +707,9 @@ function ForgotPasswordModal({
         {step.kind === 'enter-username' && (
           <form onSubmit={handleSendCode} style={{ display: 'contents' }}>
             <ModalBody>
-              Enter your username. If your account has an email, we'll send a
-              6-digit code to reset your password.
+              Enter your username. If you set up an authenticator app, you will
+              enter its code next. Otherwise, if your account has an email, we'll
+              send a 6-digit code to reset your password.
             </ModalBody>
             {stepError && <ErrorMsg>{stepError}</ErrorMsg>}
             <Input
@@ -685,6 +743,42 @@ function ForgotPasswordModal({
             />
             <Button type="submit" fullWidth disabled={busy}>
               {loading ? 'Checking...' : 'Verify code'}
+            </Button>
+          </form>
+        )}
+
+        {step.kind === 'enter-authenticator' && (
+          <form onSubmit={handleResetWithAuthenticator} style={{ display: 'contents' }}>
+            <InfoMsg>
+              Enter the 6-digit code from your authenticator app, or one of your
+              backup codes. Then choose a new password of at least 8 characters.
+              Your other devices will be signed out.
+            </InfoMsg>
+            {stepError && <ErrorMsg>{stepError}</ErrorMsg>}
+            <Input
+              label="Authenticator code"
+              placeholder="6-digit code or backup code"
+              value={authenticatorCode}
+              onChange={setAuthenticatorCode}
+              disabled={busy}
+              autoFocus
+            />
+            <PasswordInput
+              label="New Password"
+              placeholder="At least 8 characters"
+              value={newPassword}
+              onChange={setNewPassword}
+              disabled={busy}
+            />
+            <PasswordInput
+              label="Confirm Password"
+              placeholder="Type it again"
+              value={confirmPassword}
+              onChange={setConfirmPassword}
+              disabled={busy}
+            />
+            <Button type="submit" fullWidth disabled={busy}>
+              {loading ? 'Updating...' : 'Change Password'}
             </Button>
           </form>
         )}

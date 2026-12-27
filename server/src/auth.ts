@@ -23,6 +23,17 @@ import { v4 as uuidv4 } from 'uuid';
 import { env } from './env.js';
 import { fetchOne, fetchAll, tx } from './db.js';
 import { touchLastSignIn } from './account-deletion.js';
+import {
+  buildOtpauthUrl,
+  decryptTotpSecret,
+  encryptTotpSecret,
+  generateBackupCodes,
+  generateTotpSecret,
+  hashBackupCode,
+  hashBackupCodes,
+  normalizeBackupCode,
+  verifyTotpCode,
+} from './totp.js';
 
 
 
@@ -611,6 +622,223 @@ export async function resetPasswordWithCode(
     await client.query(`DELETE FROM refresh_tokens WHERE user_id = $1`, [userId]);
     invalidatePasswordChangedAtCache(userId);
   });
+
+  const profile = await fetchOne<{ id: string; username: string; avatar: string }>(
+    `SELECT id, username, avatar FROM profiles WHERE id = $1`,
+    [userId],
+  );
+  if (!profile) return { ok: false, reason: 'user_not_found' };
+
+  const refresh = signRefreshToken(profile.id);
+  await fetchOne(
+    `INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
+    [profile.id, refresh.hash, refresh.expiresAt],
+  );
+  const access = signAccessToken(profile.id, profile.username, nowIso);
+  return {
+    ok: true,
+    access,
+    refresh: refresh.plaintext,
+    user: { id: profile.id, username: profile.username, avatar: profile.avatar, online: false },
+  };
+}
+
+export interface TotpStatus {
+  enabled: boolean;
+  backupCodesRemaining: number;
+}
+
+function parseBackupCodes(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((h): h is string => typeof h === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getTotpStatus(userId: string): Promise<TotpStatus | null> {
+  const row = await fetchOne<{ totp_enabled: boolean; totp_backup_codes: string | null }>(
+    `SELECT totp_enabled, totp_backup_codes FROM profiles WHERE id = $1`,
+    [userId],
+  );
+  if (!row) return null;
+  return {
+    enabled: !!row.totp_enabled,
+    backupCodesRemaining: row.totp_enabled ? parseBackupCodes(row.totp_backup_codes).length : 0,
+  };
+}
+
+export async function beginTotpSetup(
+  userId: string,
+  username: string,
+): Promise<{ secret: string; otpauthUrl: string } | null> {
+  const row = await fetchOne<{ totp_enabled: boolean }>(
+    `SELECT totp_enabled FROM profiles WHERE id = $1`,
+    [userId],
+  );
+  if (!row || row.totp_enabled) return null;
+  const secret = generateTotpSecret();
+  await fetchOne(
+    `UPDATE profiles SET totp_pending_secret_enc = $1 WHERE id = $2`,
+    [encryptTotpSecret(secret), userId],
+  );
+  return { secret, otpauthUrl: buildOtpauthUrl(username, secret) };
+}
+
+export type EnableTotpResult =
+  | { ok: true; backupCodes: string[] }
+  | { ok: false; error: 'not_started' | 'already_enabled' | 'invalid_code' };
+
+export async function enableTotp(userId: string, code: string): Promise<EnableTotpResult> {
+  const row = await fetchOne<{ totp_enabled: boolean; totp_pending_secret_enc: string | null }>(
+    `SELECT totp_enabled, totp_pending_secret_enc FROM profiles WHERE id = $1`,
+    [userId],
+  );
+  if (!row) return { ok: false, error: 'not_started' };
+  if (row.totp_enabled) return { ok: false, error: 'already_enabled' };
+  if (!row.totp_pending_secret_enc) return { ok: false, error: 'not_started' };
+
+  let step: number | null = null;
+  try {
+    step = verifyTotpCode(decryptTotpSecret(row.totp_pending_secret_enc), code);
+  } catch {
+    return { ok: false, error: 'not_started' };
+  }
+  if (step === null) return { ok: false, error: 'invalid_code' };
+
+  const backupCodes = generateBackupCodes();
+  const updated = await fetchOne<{ id: string }>(
+    `UPDATE profiles
+        SET totp_secret_enc = $1,
+            totp_pending_secret_enc = NULL,
+            totp_enabled = TRUE,
+            totp_backup_codes = $2,
+            totp_last_used_step = $3,
+            reset_code_hash = NULL,
+            reset_code_expires_at = NULL
+      WHERE id = $4 AND totp_enabled = FALSE
+      RETURNING id`,
+    [row.totp_pending_secret_enc, JSON.stringify(hashBackupCodes(backupCodes)), step, userId],
+  );
+  if (!updated) return { ok: false, error: 'already_enabled' };
+  return { ok: true, backupCodes };
+}
+
+export async function disableTotp(userId: string): Promise<void> {
+  await fetchOne(
+    `UPDATE profiles
+        SET totp_secret_enc = NULL,
+            totp_pending_secret_enc = NULL,
+            totp_enabled = FALSE,
+            totp_backup_codes = NULL,
+            totp_last_used_step = NULL
+      WHERE id = $1`,
+    [userId],
+  );
+  totpFailures.delete(userId);
+}
+
+const TOTP_MAX_ATTEMPTS = 5;
+const TOTP_LOCK_MS = 15 * 60 * 1000;
+const totpFailures = new Map<string, { count: number; lockedUntil: number }>();
+
+export async function resetPasswordWithAuthenticator(
+  userId: string,
+  code: string,
+  newPassword: string,
+): Promise<{ ok: true; access: string; refresh: string; user: UserRecord } | { ok: false; reason: string }> {
+  newPassword = newPassword.trim();
+  if (newPassword.length < 8) return { ok: false, reason: 'password_too_short' };
+
+  const now = Date.now();
+  const failure = totpFailures.get(userId);
+  if (failure && failure.lockedUntil > now) return { ok: false, reason: 'locked' };
+
+  const nowIso = new Date().toISOString();
+  const newHash = hashPassword(newPassword);
+  const cleanCode = String(code || '').trim();
+
+  type Outcome = { ok: true } | { ok: false; reason: string };
+  const outcome = await tx(async (client): Promise<Outcome> => {
+    const rowRes = await client.query<{
+      totp_enabled: boolean;
+      totp_secret_enc: string | null;
+      totp_backup_codes: string | null;
+      totp_last_used_step: string | null;
+    }>(
+      `SELECT totp_enabled, totp_secret_enc, totp_backup_codes, totp_last_used_step
+         FROM profiles WHERE id = $1 FOR UPDATE`,
+      [userId],
+    );
+    const row = rowRes.rows[0];
+    if (!row || !row.totp_enabled || !row.totp_secret_enc) {
+      return { ok: false, reason: 'invalid_or_expired_code' };
+    }
+
+    const lastUsed = row.totp_last_used_step != null ? Number(row.totp_last_used_step) : null;
+    let matchedStep: number | null = null;
+    if (/^\d{6}$/.test(cleanCode)) {
+      try {
+        const secret = decryptTotpSecret(row.totp_secret_enc);
+        matchedStep = verifyTotpCode(secret, cleanCode, { minStepExclusive: lastUsed });
+      } catch {
+        matchedStep = null;
+      }
+    }
+
+    const backupCodes = parseBackupCodes(row.totp_backup_codes);
+    let usedBackupHash: string | null = null;
+    if (matchedStep === null && normalizeBackupCode(cleanCode).length === 8) {
+      const hash = hashBackupCode(cleanCode);
+      if (backupCodes.includes(hash)) usedBackupHash = hash;
+    }
+    if (matchedStep === null && !usedBackupHash) {
+      return { ok: false, reason: 'invalid_or_expired_code' };
+    }
+
+    if (matchedStep !== null) {
+      await client.query(`UPDATE profiles SET totp_last_used_step = $1 WHERE id = $2`, [
+        matchedStep,
+        userId,
+      ]);
+    }
+    if (usedBackupHash) {
+      await client.query(`UPDATE profiles SET totp_backup_codes = $1 WHERE id = $2`, [
+        JSON.stringify(backupCodes.filter(h => h !== usedBackupHash)),
+        userId,
+      ]);
+    }
+    await client.query(
+      `UPDATE profiles
+          SET password_hash = $1,
+              password_changed_at = $2,
+              last_sign_in_at = $2,
+              reset_code_hash = NULL,
+              reset_code_expires_at = NULL
+        WHERE id = $3`,
+      [newHash, nowIso, userId],
+    );
+    await client.query(`DELETE FROM refresh_tokens WHERE user_id = $1`, [userId]);
+    return { ok: true };
+  });
+
+  if (!outcome.ok) {
+    if (outcome.reason === 'invalid_or_expired_code') {
+      const priorCount = failure && failure.lockedUntil === 0 ? failure.count : 0;
+      const nextCount = priorCount + 1;
+      if (nextCount >= TOTP_MAX_ATTEMPTS) {
+        totpFailures.set(userId, { count: nextCount, lockedUntil: now + TOTP_LOCK_MS });
+      } else {
+        totpFailures.set(userId, { count: nextCount, lockedUntil: 0 });
+      }
+    }
+    return outcome;
+  }
+
+  totpFailures.delete(userId);
+  invalidatePasswordChangedAtCache(userId);
 
   const profile = await fetchOne<{ id: string; username: string; avatar: string }>(
     `SELECT id, username, avatar FROM profiles WHERE id = $1`,
