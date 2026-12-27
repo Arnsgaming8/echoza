@@ -37,6 +37,9 @@ export async function bootstrapSchema(): Promise<void> {
     `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS totp_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
   );
   await fetchOne(
+    `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS totp_require_login BOOLEAN NOT NULL DEFAULT FALSE`,
+  );
+  await fetchOne(
     `ALTER TABLE profiles ADD COLUMN IF NOT EXISTS totp_backup_codes TEXT`,
   );
   await fetchOne(

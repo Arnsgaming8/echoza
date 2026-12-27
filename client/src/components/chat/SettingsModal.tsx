@@ -340,6 +340,17 @@ const TotpStatusText = styled.div`
   }
 `;
 
+const TotpLoginRow = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  margin-top: 12px;
+  border: 1px solid ${({ theme }) => theme.colors.border};
+  border-radius: ${({ theme }) => theme.radius.md};
+`;
+
 const NotifRow = styled.div`
   display: flex;
   align-items: center;
@@ -598,7 +609,7 @@ export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
   const [notifMsg, setNotifMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const [showPairing, setShowPairing] = useState(false);
-  const [totpStatus, setTotpStatus] = useState<{ enabled: boolean; backupCodesRemaining: number } | null>(null);
+  const [totpStatus, setTotpStatus] = useState<{ enabled: boolean; backupCodesRemaining: number; requireLogin: boolean } | null>(null);
   const [totpSetup, setTotpSetup] = useState<{ secret: string; qr: string } | null>(null);
   const [totpCode, setTotpCode] = useState('');
   const [totpBusy, setTotpBusy] = useState(false);
@@ -670,6 +681,7 @@ export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
         setTotpStatus({
           enabled: !!d.enabled,
           backupCodesRemaining: Number(d.backupCodesRemaining) || 0,
+          requireLogin: !!d.requireLogin,
         });
       })
       .catch(() => {});
@@ -829,7 +841,7 @@ export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
       setTotpSetup(null);
       setTotpCode('');
       setTotpBackupCodes(data.backupCodes);
-      setTotpStatus({ enabled: true, backupCodesRemaining: data.backupCodes.length });
+      setTotpStatus({ enabled: true, backupCodesRemaining: data.backupCodes.length, requireLogin: false });
     } catch {
       setTotpError('Connection error. Please try again.');
     } finally {
@@ -857,11 +869,37 @@ export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
         setTotpError(data?.error || 'Could not turn off authenticator recovery.');
         return;
       }
-      setTotpStatus({ enabled: false, backupCodesRemaining: 0 });
+      setTotpStatus({ enabled: false, backupCodesRemaining: 0, requireLogin: false });
       setTotpBackupCodes(null);
       setTotpSetup(null);
       setTotpCode('');
       setTotpNotice('Authenticator recovery is off.');
+    } catch {
+      setTotpError('Connection error. Please try again.');
+    } finally {
+      setTotpBusy(false);
+    }
+  };
+
+  const toggleRequireLogin = async () => {
+    if (!totpStatus?.enabled || totpBusy) return;
+    const next = !totpStatus.requireLogin;
+    setTotpError('');
+    setTotpNotice('');
+    setTotpBusy(true);
+    try {
+      const res = await fetch(apiUrl('/api/auth/totp/login-requirement'), {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ required: next }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setTotpError(data?.error || 'Could not update the login requirement.');
+        return;
+      }
+      setTotpStatus(prev => (prev ? { ...prev, requireLogin: !!data?.requireLogin } : prev));
     } catch {
       setTotpError('Connection error. Please try again.');
     } finally {
@@ -1246,6 +1284,23 @@ export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
                 <FiShield /> {totpBusy ? 'Loading...' : 'Set up authenticator'}
               </Button>
             )}
+            <TotpLoginRow>
+              <TotpStatusText>
+                <strong>Require code on login</strong>
+                <span>
+                  {totpStatus?.enabled
+                    ? 'Ask for a 6-digit code from your authenticator app each time you log in.'
+                    : 'Turn on authenticator recovery first.'}
+                </span>
+              </TotpStatusText>
+              <Switch
+                $on={!!totpStatus?.requireLogin}
+                onClick={toggleRequireLogin}
+                disabled={!totpStatus?.enabled || totpBusy}
+                aria-label="Require authenticator code on login"
+                style={!totpStatus?.enabled ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
+              />
+            </TotpLoginRow>
           </Section>
 
           <AppearanceRow>

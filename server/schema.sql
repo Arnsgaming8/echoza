@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS profiles (
   totp_secret_enc text,
   totp_pending_secret_enc text,
   totp_enabled boolean NOT NULL DEFAULT false,
+  totp_require_login boolean NOT NULL DEFAULT false,
   totp_backup_codes text,
   totp_last_used_step bigint,
   last_expiry_warned_at timestamptz,

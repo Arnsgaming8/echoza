@@ -15,6 +15,7 @@ import {
   beginTotpSetup,
   enableTotp,
   disableTotp,
+  setTotpRequireLogin,
   resetPasswordWithAuthenticator,
 } from '../auth.js';
 import {
@@ -146,9 +147,13 @@ router.post('/register', authLimiter, async (req: Request, res: Response) => {
 
 
 router.post('/login', authLimiter, async (req: Request, res: Response) => {
-  const { username, password, recaptcha_v3_token } = req.body || {};
+  const { username, password, recaptcha_v3_token, totp_code } = req.body || {};
   if (!username || !password) {
     res.status(400).json({ error: 'Username and password required' });
+    return;
+  }
+  if (totp_code !== undefined && typeof totp_code !== 'string') {
+    res.status(400).json({ error: 'Invalid authenticator code' });
     return;
   }
   const ip = getRequestIp(req);
@@ -184,7 +189,22 @@ router.post('/login', authLimiter, async (req: Request, res: Response) => {
       password,
       getDeviceIdFromRequest(req),
       getUserAgentFromRequest(req),
+      typeof totp_code === 'string' ? totp_code : undefined,
     );
+    if (result.status === 'requires_totp') {
+      clearAccountFailures(username, ip);
+      res.json({ requires_totp: true });
+      return;
+    }
+    if (result.status === 'invalid_totp') {
+      clearAccountFailures(username, ip);
+      if (result.locked) {
+        res.status(429).json({ error: 'Too many attempts. Try again later.', requires_totp: true });
+      } else {
+        res.status(401).json({ error: 'Invalid authenticator code. Try again.', requires_totp: true });
+      }
+      return;
+    }
     clearAccountFailures(username, ip);
     setSessionCookies(req, res, {
       access_token: result.access_token,
@@ -543,6 +563,34 @@ router.post('/totp/disable', async (req: Request, res: Response) => {
   } catch (err: any) {
     console.error('[Auth] totp/disable error:', err?.message || err);
     res.status(500).json({ error: 'Could not turn off authenticator recovery' });
+  }
+});
+
+router.post('/totp/login-requirement', async (req: Request, res: Response) => {
+  const decoded = await getRequestAuth(req);
+  if (!decoded) {
+    res.status(401).json({ error: 'Not signed in' });
+    return;
+  }
+  const { required } = req.body || {};
+  if (typeof required !== 'boolean') {
+    res.status(400).json({ error: 'Enter true or false for required.' });
+    return;
+  }
+  try {
+    const result = await setTotpRequireLogin(decoded.userId, required);
+    if (!result.ok) {
+      if (result.error === 'not_enabled') {
+        res.status(400).json({ error: 'Turn on authenticator recovery first.' });
+        return;
+      }
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    res.json({ success: true, requireLogin: result.requireLogin });
+  } catch (err: any) {
+    console.error('[Auth] totp/login-requirement error:', err?.message || err);
+    res.status(500).json({ error: 'Could not update the login requirement' });
   }
 });
 

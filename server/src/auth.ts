@@ -370,12 +370,18 @@ export async function registerUser(
   };
 }
 
+export type LoginResult =
+  | ({ status: 'ok' } & AuthResult)
+  | { status: 'requires_totp' }
+  | { status: 'invalid_totp'; locked: boolean };
+
 export async function loginUser(
   username: string,
   password: string,
   deviceId?: string,
   userAgent?: string,
-): Promise<AuthResult> {
+  totpCode?: string,
+): Promise<LoginResult> {
   
   
   
@@ -389,8 +395,10 @@ export async function loginUser(
     avatar: string;
     password_hash: string | null;
     last_sign_in_at: string | null;
+    totp_enabled: boolean;
+    totp_require_login: boolean;
   }>(
-    `SELECT id, username, avatar, password_hash, last_sign_in_at
+    `SELECT id, username, avatar, password_hash, last_sign_in_at, totp_enabled, totp_require_login
        FROM profiles
        WHERE username = $1`,
     [username],
@@ -412,6 +420,14 @@ export async function loginUser(
     throw new Error('Invalid username or password');
   }
 
+  if (profile.totp_enabled && profile.totp_require_login) {
+    const cleanTotpCode = (totpCode || '').trim();
+    if (!cleanTotpCode) return { status: 'requires_totp' };
+    const proof = await consumeTotpProof(profile.id, cleanTotpCode);
+    if (proof === 'locked') return { status: 'invalid_totp', locked: true };
+    if (proof !== 'ok') return { status: 'invalid_totp', locked: false };
+  }
+
   const nowIso = new Date().toISOString();
   await touchLastSignIn(profile.id);
 
@@ -427,6 +443,7 @@ export async function loginUser(
 
   const access = signAccessToken(profile.id, profile.username, nowIso);
   return {
+    status: 'ok',
     access_token: access,
     refresh_token: refresh.plaintext,
     user: {
@@ -646,6 +663,7 @@ export async function resetPasswordWithCode(
 export interface TotpStatus {
   enabled: boolean;
   backupCodesRemaining: number;
+  requireLogin: boolean;
 }
 
 function parseBackupCodes(raw: string | null): string[] {
@@ -658,15 +676,114 @@ function parseBackupCodes(raw: string | null): string[] {
   }
 }
 
+export type SetTotpRequireLoginResult =
+  | { ok: true; requireLogin: boolean }
+  | { ok: false; error: 'not_enabled' | 'not_found' };
+
+export async function setTotpRequireLogin(
+  userId: string,
+  required: boolean,
+): Promise<SetTotpRequireLoginResult> {
+  const row = await fetchOne<{ totp_enabled: boolean }>(
+    `SELECT totp_enabled FROM profiles WHERE id = $1`,
+    [userId],
+  );
+  if (!row) return { ok: false, error: 'not_found' };
+  if (!row.totp_enabled) return { ok: false, error: 'not_enabled' };
+  await fetchOne(`UPDATE profiles SET totp_require_login = $1 WHERE id = $2`, [
+    required,
+    userId,
+  ]);
+  return { ok: true, requireLogin: required };
+}
+
+async function consumeTotpProof(
+  userId: string,
+  code: string,
+): Promise<'ok' | 'invalid' | 'locked'> {
+  const now = Date.now();
+  const failure = totpFailures.get(userId);
+  if (failure && failure.lockedUntil > now) return 'locked';
+
+  const cleanCode = String(code || '').trim();
+  type ProofOutcome = 'ok' | 'invalid';
+  const outcome = await tx(async (client): Promise<ProofOutcome> => {
+    const rowRes = await client.query<{
+      totp_enabled: boolean;
+      totp_secret_enc: string | null;
+      totp_backup_codes: string | null;
+      totp_last_used_step: string | null;
+    }>(
+      `SELECT totp_enabled, totp_secret_enc, totp_backup_codes, totp_last_used_step
+         FROM profiles WHERE id = $1 FOR UPDATE`,
+      [userId],
+    );
+    const row = rowRes.rows[0];
+    if (!row || !row.totp_enabled || !row.totp_secret_enc) return 'invalid';
+
+    const lastUsed = row.totp_last_used_step != null ? Number(row.totp_last_used_step) : null;
+    let matchedStep: number | null = null;
+    if (/^\d{6}$/.test(cleanCode)) {
+      try {
+        const secret = decryptTotpSecret(row.totp_secret_enc);
+        matchedStep = verifyTotpCode(secret, cleanCode, { minStepExclusive: lastUsed });
+      } catch {
+        matchedStep = null;
+      }
+    }
+
+    const backupCodes = parseBackupCodes(row.totp_backup_codes);
+    let usedBackupHash: string | null = null;
+    if (matchedStep === null && normalizeBackupCode(cleanCode).length === 8) {
+      const hash = hashBackupCode(cleanCode);
+      if (backupCodes.includes(hash)) usedBackupHash = hash;
+    }
+    if (matchedStep === null && !usedBackupHash) return 'invalid';
+
+    if (matchedStep !== null) {
+      await client.query(`UPDATE profiles SET totp_last_used_step = $1 WHERE id = $2`, [
+        matchedStep,
+        userId,
+      ]);
+    }
+    if (usedBackupHash) {
+      await client.query(`UPDATE profiles SET totp_backup_codes = $1 WHERE id = $2`, [
+        JSON.stringify(backupCodes.filter(h => h !== usedBackupHash)),
+        userId,
+      ]);
+    }
+    return 'ok';
+  });
+
+  if (outcome === 'ok') {
+    totpFailures.delete(userId);
+    return 'ok';
+  }
+
+  const priorCount = failure && failure.lockedUntil === 0 ? failure.count : 0;
+  const nextCount = priorCount + 1;
+  if (nextCount >= TOTP_MAX_ATTEMPTS) {
+    totpFailures.set(userId, { count: nextCount, lockedUntil: now + TOTP_LOCK_MS });
+  } else {
+    totpFailures.set(userId, { count: nextCount, lockedUntil: 0 });
+  }
+  return 'invalid';
+}
+
 export async function getTotpStatus(userId: string): Promise<TotpStatus | null> {
-  const row = await fetchOne<{ totp_enabled: boolean; totp_backup_codes: string | null }>(
-    `SELECT totp_enabled, totp_backup_codes FROM profiles WHERE id = $1`,
+  const row = await fetchOne<{
+    totp_enabled: boolean;
+    totp_backup_codes: string | null;
+    totp_require_login: boolean;
+  }>(
+    `SELECT totp_enabled, totp_backup_codes, totp_require_login FROM profiles WHERE id = $1`,
     [userId],
   );
   if (!row) return null;
   return {
     enabled: !!row.totp_enabled,
     backupCodesRemaining: row.totp_enabled ? parseBackupCodes(row.totp_backup_codes).length : 0,
+    requireLogin: !!(row.totp_enabled && row.totp_require_login),
   };
 }
 
@@ -732,6 +849,7 @@ export async function disableTotp(userId: string): Promise<void> {
         SET totp_secret_enc = NULL,
             totp_pending_secret_enc = NULL,
             totp_enabled = FALSE,
+            totp_require_login = FALSE,
             totp_backup_codes = NULL,
             totp_last_used_step = NULL
       WHERE id = $1`,

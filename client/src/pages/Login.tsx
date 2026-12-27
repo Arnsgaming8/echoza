@@ -314,6 +314,8 @@ const ModalBody = styled.p`
 export default function Login() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [requiresTotp, setRequiresTotp] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
   const [serverError, setServerError] = useState('');
   const [loading, setLoading] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(false);
@@ -347,6 +349,11 @@ export default function Login() {
       return;
     }
 
+    if (requiresTotp && !totpCode.trim()) {
+      setServerError('Enter the code from your authenticator app.');
+      return;
+    }
+
     setLoading(true);
     try {
       const recaptchaToken = await getRecaptchaV3Token();
@@ -360,12 +367,21 @@ export default function Login() {
             username: username.trim(),
             password: password.trim(),
             recaptcha_v3_token: recaptchaToken,
+            ...(requiresTotp ? { totp_code: totpCode.trim() } : {}),
           }),
         }),
       );
       const data = await res.json();
 
+      if (res.ok && data?.requires_totp === true) {
+        setRequiresTotp(true);
+        setTotpCode('');
+        setServerError('');
+        return;
+      }
+
       if (!res.ok) {
+        if (data?.requires_totp) setRequiresTotp(true);
         setServerError(data.error || 'Login failed');
         return;
       }
@@ -404,23 +420,55 @@ export default function Login() {
         <Subtitle>Good to see you again. Enter your details to get back in.</Subtitle>
         <Form onSubmit={handleSubmit}>
           {serverError && <ErrorMsg>{serverError}</ErrorMsg>}
-          <Input
-            label="Username"
-            placeholder="Enter your username"
-            value={username}
-            onChange={setUsername}
-            disabled={loading}
-          />
-          <PasswordInput
-            label="Password"
-            placeholder="Enter your password"
-            value={password}
-            onChange={setPassword}
-            disabled={loading}
-          />
-          <Button type="submit" fullWidth disabled={loading}>
-            {loading ? 'Signing in...' : 'Log in'}
-          </Button>
+          {requiresTotp ? (
+            <>
+              <InfoMsg>
+                Enter the 6-digit code from your authenticator app, or one of your backup codes.
+              </InfoMsg>
+              <Input
+                label="Authenticator code"
+                placeholder="6-digit code or backup code"
+                value={totpCode}
+                onChange={setTotpCode}
+                disabled={loading}
+                autoFocus
+              />
+              <Button type="submit" fullWidth disabled={loading}>
+                {loading ? 'Checking...' : 'Verify and log in'}
+              </Button>
+              <ForgotLink
+                type="button"
+                onClick={() => {
+                  setRequiresTotp(false);
+                  setTotpCode('');
+                  setServerError('');
+                }}
+                disabled={loading}
+              >
+                Use a different account
+              </ForgotLink>
+            </>
+          ) : (
+            <>
+              <Input
+                label="Username"
+                placeholder="Enter your username"
+                value={username}
+                onChange={setUsername}
+                disabled={loading}
+              />
+              <PasswordInput
+                label="Password"
+                placeholder="Enter your password"
+                value={password}
+                onChange={setPassword}
+                disabled={loading}
+              />
+              <Button type="submit" fullWidth disabled={loading}>
+                {loading ? 'Signing in...' : 'Log in'}
+              </Button>
+            </>
+          )}
         </Form>
         <ForgotLink
           type="button"
