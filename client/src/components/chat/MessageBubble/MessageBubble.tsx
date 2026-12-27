@@ -241,6 +241,25 @@ const AudioPlayer = styled.audio`
   max-width: 100%;
   height: 40px;
   border-radius: ${({ theme }) => theme.radius.sm};
+  background: ${({ theme }) => theme.colors.bg.card};
+  color-scheme: ${({ theme }) => (theme.mode === 'dark' ? 'dark' : 'light')};
+
+  &::-webkit-media-controls-enclosure {
+    background: ${({ theme }) => theme.colors.bg.card};
+  }
+
+  &::-webkit-media-controls-panel {
+    background: transparent;
+  }
+
+  &::-webkit-media-controls-current-time-display,
+  &::-webkit-media-controls-time-remaining-display {
+    font-family: ${({ theme }) => theme.font.nunito};
+    font-weight: 600;
+    color: ${({ theme }) => theme.colors.text.primary};
+    text-shadow: none;
+    opacity: 1;
+  }
 `;
 
 const Checkbox = styled.button`
