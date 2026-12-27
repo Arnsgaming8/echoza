@@ -1,14 +1,16 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import styled, { keyframes } from 'styled-components';
-import { Avatar, Button, PasswordInput, VerifiedBadge } from '../common';
-import { FiX, FiAlertTriangle, FiTrash2, FiBell, FiBellOff, FiSmartphone, FiLogOut, FiSun, FiMoon } from 'react-icons/fi';
+import { Avatar, Button, Input, PasswordInput, VerifiedBadge } from '../common';
+import { FiX, FiAlertTriangle, FiTrash2, FiBell, FiBellOff, FiSmartphone, FiLogOut, FiSun, FiMoon, FiCamera, FiCheck } from 'react-icons/fi';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { apiUrl } from '../../utils/api';
-import { isIOS, isIOSStandalone, canIOSReceivePush } from '../../utils/iosCapability';
+import { isIOS, isIOSStandalone } from '../../utils/iosCapability';
+import { getEmailError as emailFormatError } from '../../utils/validateEmail';
 import PairingHost from '../pair/PairingHost';
 
 interface SettingsModalProps {
+  socket: any;
   onClose: () => void;
 }
 
@@ -295,8 +297,195 @@ const InstallHint = styled.div`
   line-height: 1.4;
 `;
 
-export default function SettingsModal({ onClose }: SettingsModalProps) {
-  const { user, logout } = useAuth();
+const ChangePhotoBtn = styled.button`
+  margin-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: ${({ theme }) => theme.radius.pill};
+  border: 1px solid ${({ theme }) => theme.colors.border};
+  background: ${({ theme }) => theme.colors.bg.input};
+  color: ${({ theme }) => theme.colors.text.primary};
+  font-family: ${({ theme }) => theme.font.nunito};
+  font-size: ${({ theme }) => theme.font.size.xs};
+  font-weight: ${({ theme }) => theme.font.weight.semibold};
+  cursor: pointer;
+  transition: background 0.15s ease;
+
+  &:hover {
+    background: ${({ theme }) => theme.colors.bg.hover};
+  }
+`;
+
+const HiddenInput = styled.input`
+  display: none;
+`;
+
+const ProfileForm = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: ${({ theme }) => theme.spacing.md};
+`;
+
+const CROP_SIZE = 280;
+
+const CropOverlay = styled.div`
+  position: fixed;
+  inset: 0;
+  z-index: 1001;
+  background: rgba(0, 0, 0, 0.85);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  animation: fadeIn 0.2s ease;
+`;
+
+const CropContainer = styled.div`
+  width: ${CROP_SIZE}px;
+  height: ${CROP_SIZE}px;
+  position: relative;
+  border-radius: 50%;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.55);
+
+  &:active {
+    cursor: grabbing;
+  }
+`;
+
+const CropImage = styled.img<{ $x: number; $y: number; $dw: number; $dh: number }>`
+  position: absolute;
+  left: ${({ $x }) => $x}px;
+  top: ${({ $y }) => $y}px;
+  width: ${({ $dw }) => $dw}px;
+  height: ${({ $dh }) => $dh}px;
+  max-width: none;
+  max-height: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+`;
+
+const GridOverlay = styled.div`
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+
+  &::before, &::after {
+    content: '';
+    position: absolute;
+    background: rgba(255, 255, 255, 0.3);
+  }
+
+  &::before {
+    left: 50%;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    transform: translateX(-0.5px);
+  }
+
+  &::after {
+    top: 50%;
+    left: 0;
+    right: 0;
+    height: 1px;
+    transform: translateY(-0.5px);
+  }
+`;
+
+const CropRing = styled.div`
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.7);
+  pointer-events: none;
+`;
+
+const CropControls = styled.div`
+  position: relative;
+  z-index: 1;
+  display: flex;
+  gap: 20px;
+  margin-top: 24px;
+`;
+
+const ZoomSlider = styled.input`
+  width: ${CROP_SIZE}px;
+  max-width: 90vw;
+  margin-top: 18px;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 2px;
+  position: relative;
+  z-index: 1;
+  background: rgba(255, 255, 255, 0.3);
+  outline: none;
+
+  &::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: white;
+    cursor: pointer;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.3);
+  }
+
+  &::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: white;
+    cursor: pointer;
+    border: none;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.3);
+  }
+`;
+
+const PreviewLabel = styled.p`
+  position: relative;
+  z-index: 1;
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  margin-top: 20px;
+  margin-bottom: 8px;
+  text-align: center;
+`;
+
+const PreviewCanvas = styled.canvas`
+  position: relative;
+  z-index: 1;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.25);
+  flex-shrink: 0;
+`;
+
+const CropTitle = styled.p`
+  position: relative;
+  z-index: 1;
+  color: white;
+  font-size: 16px;
+  font-weight: 600;
+  margin-bottom: 20px;
+  text-align: center;
+`;
+
+const LOCKED_USERNAMES = ['Arnav_Echoza', 'Adi'];
+
+export default function SettingsModal({ socket, onClose }: SettingsModalProps) {
+  const { user, logout, updateUser } = useAuth();
   const { isDark, toggleTheme } = useTheme();
   const [step, setStep] = useState<'initial' | 'confirm'>('initial');
   const [password, setPassword] = useState('');
@@ -314,6 +503,27 @@ export default function SettingsModal({ onClose }: SettingsModalProps) {
   const [notifMsg, setNotifMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const [showPairing, setShowPairing] = useState(false);
+
+  const [username, setUsername] = useState(user?.username || '');
+  const [avatarDraft, setAvatarDraft] = useState(user?.avatar || '');
+  const [email, setEmail] = useState(user?.email || '');
+  const [usernameError, setUsernameError] = useState('');
+  const [emailError, setEmailError] = useState('');
+  const [profileError, setProfileError] = useState('');
+  const [profileSuccess, setProfileSuccess] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const profileResultHandlerRef = useRef<((result: any) => void) | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [cropSrc, setCropSrc] = useState<string | null>(null);
+  const [cropX, setCropX] = useState(0);
+  const [cropY, setCropY] = useState(0);
+  const [cropScale, setCropScale] = useState(1);
+  const [minCropScale, setMinCropScale] = useState(1);
+  const [dragging, setDragging] = useState(false);
+  const dragRef = useRef<{ startX: number; startY: number; imgX: number; imgY: number }>({ startX: 0, startY: 0, imgX: 0, imgY: 0 });
+  const cropImgRef = useRef<HTMLImageElement | null>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const isLocked = LOCKED_USERNAMES.includes(user?.username || '');
 
   const refreshNotifState = async () => {
     if (typeof Notification === 'undefined') {
@@ -336,6 +546,51 @@ export default function SettingsModal({ onClose }: SettingsModalProps) {
   };
 
   useEffect(() => { refreshNotifState(); }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(apiUrl('/api/users/me'), { credentials: 'same-origin' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => {
+        if (cancelled || !d) return;
+        if (d.email !== undefined) setEmail(d.email || '');
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => () => {
+    if (socket && profileResultHandlerRef.current) {
+      socket.off('profile:updateResult', profileResultHandlerRef.current);
+      profileResultHandlerRef.current = null;
+    }
+  }, [socket]);
+
+  useEffect(() => {
+    if (!cropSrc || !cropImgRef.current || !previewCanvasRef.current) return;
+
+    const img = cropImgRef.current;
+    const viewSize = CROP_SIZE;
+    const imgW = img.naturalWidth;
+    const imgH = img.naturalHeight;
+    const scale = cropScale;
+
+    const offsetX = -cropX / scale;
+    const offsetY = -cropY / scale;
+    const cropSide = viewSize / scale;
+
+    const clampedX = Math.max(0, Math.min(offsetX, imgW - cropSide));
+    const clampedY = Math.max(0, Math.min(offsetY, imgH - cropSide));
+
+    const previewSize = 72;
+    const canvas = previewCanvasRef.current;
+    canvas.width = previewSize;
+    canvas.height = previewSize;
+    const ctx = canvas.getContext('2d')!;
+
+    ctx.clearRect(0, 0, previewSize, previewSize);
+    ctx.drawImage(img, clampedX, clampedY, cropSide, cropSide, 0, 0, previewSize, previewSize);
+  }, [cropSrc, cropX, cropY, cropScale]);
 
 
 
@@ -403,6 +658,156 @@ export default function SettingsModal({ onClose }: SettingsModalProps) {
     : permission === 'denied' ? 'blocked'
     : 'off';
 
+  const finishCrop = useCallback(() => {
+    if (!cropSrc || !cropImgRef.current) return;
+
+    const img = cropImgRef.current;
+    const viewSize = CROP_SIZE;
+    const imgW = img.naturalWidth;
+    const imgH = img.naturalHeight;
+    const scale = cropScale;
+
+    const offsetX = -cropX / scale;
+    const offsetY = -cropY / scale;
+    const cropSide = viewSize / scale;
+
+    const clampedX = Math.max(0, Math.min(offsetX, imgW - cropSide));
+    const clampedY = Math.max(0, Math.min(offsetY, imgH - cropSide));
+
+    const outSize = 240;
+    const canvas = document.createElement('canvas');
+    canvas.width = outSize;
+    canvas.height = outSize;
+    const ctx = canvas.getContext('2d')!;
+
+    ctx.drawImage(img, clampedX, clampedY, cropSide, cropSide, 0, 0, outSize, outSize);
+
+    setAvatarDraft(canvas.toDataURL('image/jpeg', 0.8));
+    setProfileSuccess(false);
+    setCropSrc(null);
+  }, [cropSrc, cropX, cropY, cropScale]);
+
+  const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const src = reader.result as string;
+      const img = new Image();
+      img.onload = () => {
+        cropImgRef.current = img;
+        const viewSize = CROP_SIZE;
+        const coverScale = Math.max(viewSize / img.naturalWidth, viewSize / img.naturalHeight);
+        setMinCropScale(coverScale);
+        const initScale = coverScale * 1.1;
+        const displayW = img.naturalWidth * initScale;
+        const displayH = img.naturalHeight * initScale;
+        setCropScale(initScale);
+        setCropX((displayW - viewSize) / -2);
+        setCropY((displayH - viewSize) / -2);
+        setCropSrc(src);
+      };
+      img.src = src;
+    };
+    reader.readAsDataURL(file);
+
+    e.target.value = '';
+  };
+
+  const onCropPointerDown = (e: React.PointerEvent) => {
+    e.preventDefault();
+    setDragging(true);
+    dragRef.current = { startX: e.clientX, startY: e.clientY, imgX: cropX, imgY: cropY };
+  };
+
+  const onCropPointerMove = (e: React.PointerEvent) => {
+    if (!dragging) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    setCropX(dragRef.current.imgX + dx);
+    setCropY(dragRef.current.imgY + dy);
+  };
+
+  const onCropPointerUp = () => {
+    setDragging(false);
+  };
+
+  const handleZoom = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!cropImgRef.current) return;
+    const newScale = parseFloat(e.target.value);
+    const viewSize = CROP_SIZE;
+    const prevDisplayW = cropImgRef.current.naturalWidth * cropScale;
+    const prevDisplayH = cropImgRef.current.naturalHeight * cropScale;
+    const newDisplayW = cropImgRef.current.naturalWidth * newScale;
+    const newDisplayH = cropImgRef.current.naturalHeight * newScale;
+
+    const cx = viewSize / 2 - cropX;
+    const cy = viewSize / 2 - cropY;
+    const fracX = cx / prevDisplayW;
+    const fracY = cy / prevDisplayH;
+
+    setCropScale(newScale);
+    setCropX(viewSize / 2 - fracX * newDisplayW);
+    setCropY(viewSize / 2 - fracY * newDisplayH);
+  };
+
+  const cancelCrop = () => {
+    setCropSrc(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const validateUsername = (val: string) => {
+    setUsername(val);
+    setProfileSuccess(false);
+    setProfileError('');
+    if (val && !/^[a-zA-Z0-9_]{3,20}$/.test(val)) {
+      setUsernameError('3-20 characters (letters, numbers, underscores, no spaces)');
+    } else {
+      setUsernameError('');
+    }
+  };
+
+  const validateEmailInput = (val: string) => {
+    setEmail(val);
+    setProfileSuccess(false);
+    setProfileError('');
+    setEmailError(emailFormatError(val) || '');
+  };
+
+  const handleProfileSave = () => {
+    if (!socket || !username || usernameError || emailError || profileSaving) return;
+    const emailErr = emailFormatError(email);
+    if (emailErr) {
+      setEmailError(emailErr);
+      return;
+    }
+    if (profileResultHandlerRef.current) {
+      socket.off('profile:updateResult', profileResultHandlerRef.current);
+      profileResultHandlerRef.current = null;
+    }
+    setProfileSaving(true);
+    setProfileSuccess(false);
+    setProfileError('');
+    const handler = (result: { success?: boolean; error?: string; username?: string }) => {
+      profileResultHandlerRef.current = null;
+      setProfileSaving(false);
+      if (result?.error) {
+        setProfileError(result.error);
+        return;
+      }
+      const savedUsername = result?.username || username;
+      const cleanEmail = email.trim();
+      setUsername(savedUsername);
+      setEmail(cleanEmail);
+      updateUser({ username: savedUsername, avatar: avatarDraft, email: cleanEmail });
+      setProfileSuccess(true);
+    };
+    profileResultHandlerRef.current = handler;
+    socket.once('profile:updateResult', handler);
+    socket.emit('profile:update', { username, avatar: avatarDraft, email: email.trim() });
+  };
+
   const handleDelete = async () => {
     const cleanPassword = password.trim();
     if (!cleanPassword || !confirmed) return;
@@ -456,7 +861,46 @@ export default function SettingsModal({ onClose }: SettingsModalProps) {
   }
 
   return (
-    <Overlay onClick={onClose}>
+    <>
+      {cropSrc && (
+        <CropOverlay onClick={e => e.stopPropagation()}>
+          <CropTitle>Drag to position your photo</CropTitle>
+          <CropContainer
+            onPointerDown={onCropPointerDown}
+            onPointerMove={onCropPointerMove}
+            onPointerUp={onCropPointerUp}
+            onPointerLeave={onCropPointerUp}
+          >
+            <CropImage
+              src={cropSrc || undefined}
+              $x={cropX}
+              $y={cropY}
+              $dw={(cropImgRef.current?.naturalWidth || CROP_SIZE) * cropScale}
+              $dh={(cropImgRef.current?.naturalHeight || CROP_SIZE) * cropScale}
+            />
+            <GridOverlay />
+            <CropRing />
+          </CropContainer>
+          <ZoomSlider
+            type="range"
+            min={minCropScale}
+            max={minCropScale * 2.5}
+            step={(minCropScale * 1.5) / 100}
+            value={cropScale}
+            onChange={handleZoom}
+          />
+          <PreviewLabel>Preview</PreviewLabel>
+          <PreviewCanvas ref={previewCanvasRef} />
+          <CropControls>
+            <Button variant="secondary" onClick={cancelCrop}>Cancel</Button>
+            <Button onClick={finishCrop}>
+              <FiCheck style={{ marginRight: 4 }} /> Apply
+            </Button>
+          </CropControls>
+        </CropOverlay>
+      )}
+
+      <Overlay onClick={onClose}>
       <Modal onClick={e => e.stopPropagation()}>
         <Header>
           <Title>Settings</Title>
@@ -467,18 +911,60 @@ export default function SettingsModal({ onClose }: SettingsModalProps) {
 
         <Body>
           <ProfileRow>
-            <Avatar username={user?.username} src={user?.avatar} size={48} />
+            <Avatar username={username || user?.username} src={avatarDraft} size={60} />
             <ProfileInfo>
               <ProfileName>
-                {user?.username || 'User'}
+                {username || 'User'}
                 <VerifiedBadge username={user?.username} />
               </ProfileName>
               <ProfileLabel>Your account</ProfileLabel>
+              <ChangePhotoBtn onClick={() => fileInputRef.current?.click()}>
+                <FiCamera size={13} /> Change photo
+              </ChangePhotoBtn>
             </ProfileInfo>
             <LogoutBtn onClick={() => { if (window.confirm('Log out of Echoza?')) logout(); }} title="Log out">
               <FiLogOut />
             </LogoutBtn>
           </ProfileRow>
+          <HiddenInput ref={fileInputRef} type="file" accept="image/*" onChange={handlePhotoChange} />
+
+          <Section>
+            <SectionTitle>Edit Profile</SectionTitle>
+            <SectionDesc>
+              Change your photo, username, or recovery email.
+            </SectionDesc>
+            <ProfileForm>
+              {profileSuccess && (
+                <SuccessMsg style={{ background: 'rgba(34, 197, 94, 0.1)', color: '#22C55E', marginBottom: 0 }}>
+                  Profile updated!
+                </SuccessMsg>
+              )}
+              {profileError && <ErrorMsg style={{ textAlign: 'left' }}>{profileError}</ErrorMsg>}
+              <Input
+                label="Username"
+                placeholder="3-20 chars, no spaces"
+                value={username}
+                onChange={validateUsername}
+                error={usernameError}
+                disabled={isLocked}
+              />
+              <Input
+                label="Email (for password recovery)"
+                type="email"
+                placeholder="you@example.com"
+                value={email}
+                onChange={validateEmailInput}
+                error={emailError}
+              />
+              <Button
+                onClick={handleProfileSave}
+                disabled={profileSaving || !username || !!usernameError || !!emailError}
+                fullWidth
+              >
+                {profileSaving ? 'Saving...' : 'Save Profile'}
+              </Button>
+            </ProfileForm>
+          </Section>
 
           <AppearanceRow>
             <RowLabel>
@@ -642,6 +1128,7 @@ export default function SettingsModal({ onClose }: SettingsModalProps) {
         )}
       </Modal>
       {showPairing && <PairingHost onClose={() => setShowPairing(false)} />}
-    </Overlay>
+      </Overlay>
+    </>
   );
 }

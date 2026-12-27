@@ -392,18 +392,19 @@ async function resolveDirectConversation(
     [userLo + ':' + userHi],
   );
   if (fast?.id) {
-    if (!fast.deleted_at) return fast.id;
-    const deletedMs = Date.parse(fast.deleted_at);
-    const withinHour = Number.isFinite(deletedMs) && Date.now() - deletedMs <= 60 * 60 * 1000;
-    if (withinHour) {
+    if (fast.deleted_at) {
       await fetchOne(
         `UPDATE conversations SET deleted_at = NULL WHERE id = $1`,
         [fast.id],
       );
-      return fast.id;
     }
-    await fetchOne(`DELETE FROM conversations WHERE id = $1`, [fast.id]);
-    return null;
+    await fetchAll(
+      `INSERT INTO participants (conversation_id, user_id)
+         VALUES ($1, $2), ($1, $3)
+       ON CONFLICT DO NOTHING`,
+      [fast.id, userA, userB],
+    );
+    return fast.id;
   }
 
   
@@ -441,7 +442,31 @@ async function resolveDirectConversation(
     counts.set(p.conversation_id, (counts.get(p.conversation_id) || 0) + 1);
   }
   const canonical = dated.find(row => counts.get(row.id) === 2);
-  return canonical?.id ?? null;
+  if (!canonical?.id) return null;
+
+  const pairKey = userLo + ':' + userHi;
+  await fetchOne(
+    `UPDATE conversations SET deleted_at = NULL WHERE id = $1`,
+    [canonical.id],
+  );
+  await fetchOne(
+    `UPDATE conversations
+        SET direct_pair_key = $1
+      WHERE id = $2
+        AND direct_pair_key IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM conversations
+           WHERE direct_pair_key = $1 AND is_group = FALSE AND id <> $2
+        )`,
+    [pairKey, canonical.id],
+  );
+  await fetchAll(
+    `INSERT INTO participants (conversation_id, user_id)
+       VALUES ($1, $2), ($1, $3)
+     ON CONFLICT DO NOTHING`,
+    [canonical.id, userA, userB],
+  );
+  return canonical.id;
 }
 
 
@@ -744,10 +769,17 @@ export function setupSocket(io: SocketServer): void {
             [conversationId, userId, receiverId],
           );
         }
+        await fetchOne(
+          `UPDATE conversations SET deleted_at = NULL WHERE id = $1 AND deleted_at IS NOT NULL`,
+          [conversationId],
+        );
         const receiverProfile = await fetchOne<{ username: string; avatar: string }>(
           `SELECT username, avatar FROM profiles WHERE id = $1`,
           [receiverId],
         );
+        for (const participantId of [userId, receiverId]) {
+          emitToUser(io, participantId, 'conversation:update', { conversationId });
+        }
         socket.emit('direct:started', {
           conversationId,
           receiverId,

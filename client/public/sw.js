@@ -1,4 +1,4 @@
-const CACHE = 'echoza-v18';
+const CACHE = 'echoza-v19';
 const STATIC_ASSETS = ['/echoza-logo.svg', '/icon-192-v2.png'];
 const NOTIF_ICON = '/icon-192-v2.png';
 

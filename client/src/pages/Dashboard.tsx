@@ -10,7 +10,6 @@ import VideoCallUI from '../components/call/VideoCallUI/VideoCallUI';
 import GroupCallUI from '../components/call/GroupCallUI/GroupCallUI';
 import IncomingCall from '../components/call/IncomingCall/IncomingCall';
 import ConversationModal from '../components/chat/ConversationModal';
-import ProfileEditModal from '../components/chat/ProfileEditModal';
 import SettingsModal from '../components/chat/SettingsModal';
 import PwaGuide from '../components/onboarding/PwaGuide';
 import InstallBanner from '../components/onboarding/InstallBanner';
@@ -491,7 +490,6 @@ export default function Dashboard() {
   incomingGroupCallRef.current = incomingGroupCall;
   const inGroupCallRef = useRef(false);
   const [showNewChat, setShowNewChat] = useState(false);
-  const [showProfileEdit, setShowProfileEdit] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showSidebar, setShowSidebar] = useState(false);
   const [showInactivityBanner, setShowInactivityBanner] = useState(() => {
@@ -523,6 +521,7 @@ export default function Dashboard() {
   activeConvRef.current = activeConv;
   const activeChatRef = useRef(activeChat);
   activeChatRef.current = activeChat;
+  const directStartHandlerRef = useRef<((data: any) => void) | null>(null);
   const showAudioCallRef = useRef(showAudioCall);
   showAudioCallRef.current = showAudioCall;
   const showVideoCallRef = useRef(showVideoCall);
@@ -1321,6 +1320,10 @@ export default function Dashboard() {
       earlyIceCleanupTimersRef.current = {};
       earlyIceCandidatesRef.current = {};
       acceptedCallIdRef.current = null;
+      if (directStartHandlerRef.current) {
+        socket.off('direct:started', directStartHandlerRef.current);
+        directStartHandlerRef.current = null;
+      }
       incomingCallRef.current = null;
       socket.off('message:sent');
       socket.off('message:new');
@@ -1731,38 +1734,53 @@ export default function Dashboard() {
 
   const handleStartDirect = (receiverId: string) => {
     if (!socket) return;
+    if (directStartHandlerRef.current) {
+      socket.off('direct:started', directStartHandlerRef.current);
+      directStartHandlerRef.current = null;
+    }
+    const onStarted = ({
+      conversationId,
+      receiverUsername,
+      receiverAvatar,
+    }: {
+      conversationId: string | null;
+      receiverUsername?: string;
+      receiverAvatar?: string;
+      error?: string;
+    }) => {
+      directStartHandlerRef.current = null;
+      if (!conversationId) return;
+      const existing = conversationsRef.current.find(c => c.id === conversationId)
+        || conversationsRef.current.find(c => !c.isGroup && c.contact?.id === receiverId);
+      const sameConversation = existing?.id === conversationId;
+      const conv: Conversation = {
+        id: conversationId,
+        isGroup: false,
+        contact: {
+          id: receiverId,
+          username: receiverUsername || existing?.contact?.username || '',
+          avatar: receiverAvatar || existing?.contact?.avatar || '',
+        },
+        lastMessage: sameConversation ? existing?.lastMessage || '' : '',
+        lastTime: sameConversation ? existing?.lastTime || '' : '',
+        unread: 0,
+      };
+      setConversations(prev => {
+        const rest = prev.filter(c =>
+          c.id !== conversationId && (c.isGroup || c.contact?.id !== receiverId)
+        );
+        return [conv, ...rest];
+      });
+      handleSelectChat(conversationId, conv);
+      socket.emit('conversations:list');
+    };
+    directStartHandlerRef.current = onStarted;
+    socket.once('direct:started', onStarted);
     socket.emit('direct:start', { receiverId });
-
-    socket.once('direct:started', ({
-      conversationId, receiverUsername, receiverAvatar,
-    }: { conversationId: string; receiverUsername?: string; receiverAvatar?: string }) => {
-      if (conversationId) {
-        const conv: Conversation = {
-          id: conversationId,
-          isGroup: false,
-          contact: { id: receiverId, username: receiverUsername || '', avatar: receiverAvatar || '' },
-          lastMessage: '',
-          lastTime: '',
-          unread: 0,
-        };
-        setConversations(prev => {
-          if (prev.some(c => c.id === conversationId)) return prev;
-          return [conv, ...prev];
-        });
-        handleSelectChat(conversationId, conv);
-        socket.emit('conversations:list');
-      }
-    });
   };
 
   const handleGroupCreated = (conversationId: string) => {
     socket?.emit('conversations:list');
-  };
-
-  const handleProfileUpdate = (newUsername: string, newAvatar: string) => {
-    if (user) {
-      updateUser({ username: newUsername, avatar: newAvatar });
-    }
   };
 
   const maybeNudgeIOSInstall = (): boolean => {
@@ -1952,19 +1970,6 @@ export default function Dashboard() {
         onDeleteChat={handleDeleteChat}
         onSearch={handleSearch}
         onAddChat={() => setShowNewChat(true)}
-        onEditProfile={() => {
-          fetch(apiUrl('/api/users/me'), {
-            credentials: 'same-origin',
-          })
-            .then(r => r.json())
-            .then(d => {
-              if (d?.email !== undefined && user) {
-                updateUser({ email: d.email || '' });
-              }
-            })
-            .catch(() => {})
-            .finally(() => setShowProfileEdit(true));
-        }}
         onOpenSettings={() => setShowSettings(true)}
         showSidebar={showSidebar}
         onToggleSidebar={() => setShowSidebar(false)}
@@ -2176,19 +2181,9 @@ export default function Dashboard() {
         />
       )}
 
-      {showProfileEdit && socket && user && (
-        <ProfileEditModal
-          currentUsername={user.username}
-          currentAvatar={user.avatar}
-          currentEmail={user.email || ''}
-          socket={socket}
-          onClose={() => setShowProfileEdit(false)}
-          onUpdate={handleProfileUpdate}
-        />
-      )}
-
       {showSettings && (
         <SettingsModal
+          socket={socket}
           onClose={() => setShowSettings(false)}
         />
       )}
