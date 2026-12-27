@@ -613,8 +613,11 @@ function ForgotPasswordModal({
     setStepError('');
     if (step.kind !== 'enter-code') return;
     const cleanCode = code.trim();
-    if (!/^\d{6}$/.test(cleanCode)) {
-      setStepError('Please enter the 6-digit code from your email.');
+    const compactCode = cleanCode.replace(/[^a-zA-Z0-9]/g, '');
+    const isOtp = /^\d{6}$/.test(cleanCode);
+    const isBackup = compactCode.length === 8 && /^[a-zA-Z0-9]+$/.test(compactCode);
+    if (!isOtp && !isBackup) {
+      setStepError('Enter the 6-digit code from your email or authenticator app, or a backup code.');
       return;
     }
     setLoading(true);
@@ -755,9 +758,9 @@ function ForgotPasswordModal({
         {step.kind === 'enter-username' && (
           <form onSubmit={handleSendCode} style={{ display: 'contents' }}>
             <ModalBody>
-              Enter your username. If you set up an authenticator app, you will
-              enter its code next. Otherwise, if your account has an email, we'll
-              send a 6-digit code to reset your password.
+              Enter your username. If your account has an email, we'll send a
+              6-digit code. If you set up an authenticator app, you can enter a
+              code from the app instead.
             </ModalBody>
             {stepError && <ErrorMsg>{stepError}</ErrorMsg>}
             <Input
@@ -778,12 +781,13 @@ function ForgotPasswordModal({
           <form onSubmit={handleVerifyCode} style={{ display: 'contents' }}>
             <InfoMsg>
               If that account has an email, a code was sent. Enter the 6-digit
-              code from your email.
+              code from your email. If you set up an authenticator app, you can
+              enter its code or a backup code instead.
             </InfoMsg>
             {stepError && <ErrorMsg>{stepError}</ErrorMsg>}
             <Input
               label="Code"
-              placeholder="6-digit code"
+              placeholder="Email code, app code, or backup code"
               value={code}
               onChange={setCode}
               disabled={busy}

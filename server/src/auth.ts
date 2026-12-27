@@ -989,3 +989,238 @@ export async function resetPasswordWithAuthenticator(
   };
 }
 
+type PasswordResetProofRow = {
+  reset_code_hash: string | null;
+  reset_code_expires_at: string | null;
+  totp_enabled: boolean;
+  totp_secret_enc: string | null;
+  totp_backup_codes: string | null;
+  totp_last_used_step: string | null;
+};
+
+function matchPasswordResetTotp(row: PasswordResetProofRow, cleanCode: string): {
+  matchedStep: number | null;
+  usedBackupHash: string | null;
+  backupCodes: string[];
+} {
+  const lastUsed = row.totp_last_used_step != null ? Number(row.totp_last_used_step) : null;
+  let matchedStep: number | null = null;
+  if (/^\d{6}$/.test(cleanCode) && row.totp_secret_enc) {
+    try {
+      const secret = decryptTotpSecret(row.totp_secret_enc);
+      matchedStep = verifyTotpCode(secret, cleanCode, { minStepExclusive: lastUsed });
+    } catch {
+      matchedStep = null;
+    }
+  }
+  const backupCodes = parseBackupCodes(row.totp_backup_codes);
+  let usedBackupHash: string | null = null;
+  if (matchedStep === null && normalizeBackupCode(cleanCode).length === 8) {
+    const hash = hashBackupCode(cleanCode);
+    if (backupCodes.includes(hash)) usedBackupHash = hash;
+  }
+  return { matchedStep, usedBackupHash, backupCodes };
+}
+
+function passwordResetEmailMatches(row: PasswordResetProofRow, cleanCode: string, now: number): boolean {
+  const storedHash = row.reset_code_hash || '';
+  const expiresMs = row.reset_code_expires_at ? new Date(row.reset_code_expires_at).getTime() : 0;
+  if (!storedHash || !Number.isFinite(expiresMs) || expiresMs < now) return false;
+  const expected = Buffer.from(storedHash, 'hex');
+  const actual = Buffer.from(createHash('sha256').update(cleanCode).digest('hex'), 'hex');
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+}
+
+function passwordResetEmailAvailable(row: PasswordResetProofRow, now: number): boolean {
+  const expiresMs = row.reset_code_expires_at ? new Date(row.reset_code_expires_at).getTime() : 0;
+  return !!row.reset_code_hash && Number.isFinite(expiresMs) && expiresMs >= now;
+}
+
+function isEmailResetLocked(userId: string, now: number): boolean {
+  const failure = resetCodeFailures.get(userId);
+  return !!(failure && failure.lockedUntil > now);
+}
+
+function isTotpResetLocked(userId: string, now: number): boolean {
+  const failure = totpFailures.get(userId);
+  return !!(failure && failure.lockedUntil > now);
+}
+
+function recordEmailResetAttemptFailure(userId: string, now: number): boolean {
+  const failure = resetCodeFailures.get(userId);
+  const priorCount = failure && failure.lockedUntil === 0 ? failure.count : 0;
+  const nextCount = priorCount + 1;
+  if (nextCount >= RESET_CODE_MAX_ATTEMPTS) {
+    resetCodeFailures.set(userId, { count: nextCount, lockedUntil: now + RESET_CODE_LOCK_MS });
+    return true;
+  }
+  resetCodeFailures.set(userId, { count: nextCount, lockedUntil: 0 });
+  return false;
+}
+
+function recordTotpResetAttemptFailure(userId: string, now: number): boolean {
+  const failure = totpFailures.get(userId);
+  const priorCount = failure && failure.lockedUntil === 0 ? failure.count : 0;
+  const nextCount = priorCount + 1;
+  if (nextCount >= TOTP_MAX_ATTEMPTS) {
+    totpFailures.set(userId, { count: nextCount, lockedUntil: now + TOTP_LOCK_MS });
+    return true;
+  }
+  totpFailures.set(userId, { count: nextCount, lockedUntil: 0 });
+  return false;
+}
+
+export async function verifyPasswordResetProof(
+  userId: string,
+  code: string,
+): Promise<'ok' | 'invalid' | 'locked'> {
+  const now = Date.now();
+  const cleanCode = String(code || '').trim();
+  const emailLocked = isEmailResetLocked(userId, now);
+  const totpLocked = isTotpResetLocked(userId, now);
+
+  const row = await fetchOne<PasswordResetProofRow>(
+    `SELECT reset_code_hash, reset_code_expires_at, totp_enabled, totp_secret_enc,
+            totp_backup_codes, totp_last_used_step
+       FROM profiles WHERE id = $1`,
+    [userId],
+  );
+  if (!row) return 'invalid';
+
+  const emailAvailable = !emailLocked && passwordResetEmailAvailable(row, now);
+  if (emailAvailable && passwordResetEmailMatches(row, cleanCode, now)) {
+    resetCodeFailures.delete(userId);
+    return 'ok';
+  }
+
+  const totpAvailable = !totpLocked && !!row.totp_enabled && !!row.totp_secret_enc;
+  if (totpAvailable) {
+    const proof = matchPasswordResetTotp(row, cleanCode);
+    if (proof.matchedStep !== null || proof.usedBackupHash !== null) {
+      totpFailures.delete(userId);
+      return 'ok';
+    }
+  }
+
+  if (!emailAvailable && !totpAvailable) {
+    return emailLocked || totpLocked ? 'locked' : 'invalid';
+  }
+
+  let nowLocked = false;
+  if (emailAvailable && recordEmailResetAttemptFailure(userId, now)) {
+    await clearResetCode(userId);
+    nowLocked = true;
+  }
+  if (totpAvailable && recordTotpResetAttemptFailure(userId, now)) {
+    nowLocked = true;
+  }
+  return nowLocked ? 'locked' : 'invalid';
+}
+
+export async function resetPasswordWithProof(
+  userId: string,
+  code: string,
+  newPassword: string,
+): Promise<{ ok: true; access: string; refresh: string; user: UserRecord } | { ok: false; reason: string }> {
+  newPassword = newPassword.trim();
+  if (newPassword.length < 8) return { ok: false, reason: 'password_too_short' };
+
+  const now = Date.now();
+  const nowIso = new Date().toISOString();
+  const newHash = hashPassword(newPassword);
+  const cleanCode = String(code || '').trim();
+  const emailLocked = isEmailResetLocked(userId, now);
+  const totpLocked = isTotpResetLocked(userId, now);
+
+  type Outcome = { ok: true } | { ok: false; reason: 'invalid_or_expired_code' | 'locked' };
+  const outcome = await tx(async (client): Promise<Outcome> => {
+    const rowRes = await client.query<PasswordResetProofRow & { id: string }>(
+      `SELECT id, reset_code_hash, reset_code_expires_at, totp_enabled, totp_secret_enc,
+              totp_backup_codes, totp_last_used_step
+         FROM profiles WHERE id = $1 FOR UPDATE`,
+      [userId],
+    );
+    const row = rowRes.rows[0];
+    if (!row) return { ok: false, reason: 'invalid_or_expired_code' };
+
+    const emailAvailable = !emailLocked && passwordResetEmailAvailable(row, now);
+    const emailOk = emailAvailable && passwordResetEmailMatches(row, cleanCode, now);
+    const totpAvailable = !totpLocked && !!row.totp_enabled && !!row.totp_secret_enc;
+    const proof = !emailOk && totpAvailable
+      ? matchPasswordResetTotp(row, cleanCode)
+      : { matchedStep: null, usedBackupHash: null, backupCodes: [] as string[] };
+    const totpOk = proof.matchedStep !== null || proof.usedBackupHash !== null;
+
+    if (!emailOk && !totpOk) {
+      let nowLocked = false;
+      if (emailAvailable && recordEmailResetAttemptFailure(userId, now)) {
+        await client.query(
+          `UPDATE profiles SET reset_code_hash = NULL, reset_code_expires_at = NULL WHERE id = $1`,
+          [userId],
+        );
+        nowLocked = true;
+      }
+      if (totpAvailable && recordTotpResetAttemptFailure(userId, now)) {
+        nowLocked = true;
+      }
+      if (!emailAvailable && !totpAvailable && (emailLocked || totpLocked)) nowLocked = true;
+      return nowLocked
+        ? { ok: false, reason: 'locked' }
+        : { ok: false, reason: 'invalid_or_expired_code' };
+    }
+
+    if (emailOk) resetCodeFailures.delete(userId);
+    if (totpOk) {
+      totpFailures.delete(userId);
+      if (proof.matchedStep !== null) {
+        await client.query(`UPDATE profiles SET totp_last_used_step = $1 WHERE id = $2`, [
+          proof.matchedStep,
+          userId,
+        ]);
+      }
+      if (proof.usedBackupHash) {
+        await client.query(`UPDATE profiles SET totp_backup_codes = $1 WHERE id = $2`, [
+          JSON.stringify(proof.backupCodes.filter(h => h !== proof.usedBackupHash)),
+          userId,
+        ]);
+      }
+    }
+
+    await client.query(
+      `UPDATE profiles
+          SET password_hash = $1,
+              password_changed_at = $2,
+              last_sign_in_at = $2,
+              reset_code_hash = NULL,
+              reset_code_expires_at = NULL
+        WHERE id = $3`,
+      [newHash, nowIso, userId],
+    );
+    await client.query(`DELETE FROM refresh_tokens WHERE user_id = $1`, [userId]);
+    return { ok: true };
+  });
+
+  if (!outcome.ok) return outcome;
+
+  invalidatePasswordChangedAtCache(userId);
+
+  const profile = await fetchOne<{ id: string; username: string; avatar: string }>(
+    `SELECT id, username, avatar FROM profiles WHERE id = $1`,
+    [userId],
+  );
+  if (!profile) return { ok: false, reason: 'user_not_found' };
+
+  const refresh = signRefreshToken(profile.id);
+  await fetchOne(
+    `INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
+    [profile.id, refresh.hash, refresh.expiresAt],
+  );
+  const access = signAccessToken(profile.id, profile.username, nowIso);
+  return {
+    ok: true,
+    access,
+    refresh: refresh.plaintext,
+    user: { id: profile.id, username: profile.username, avatar: profile.avatar, online: false },
+  };
+}
+

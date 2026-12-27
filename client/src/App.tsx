@@ -8,6 +8,7 @@ import { ReactNode, useState, useEffect, lazy, Suspense } from 'react';
 
 const Landing = lazy(() => import('./pages/Landing'));
 const Signup = lazy(() => import('./pages/Signup'));
+const SignupAuthenticator = lazy(() => import('./pages/SignupAuthenticator'));
 const Login = lazy(() => import('./pages/Login'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Pair = lazy(() => import('./pages/Pair'));
@@ -71,6 +72,7 @@ function AppContent() {
                 <Route path="/" element={<PublicRoute><Landing /></PublicRoute>} />
                 <Route path="/signup" element={<PublicRoute><Signup /></PublicRoute>} />
                 <Route path="/login" element={<PublicRoute><Login /></PublicRoute>} />
+                <Route path="/welcome" element={<ProtectedRoute><SignupAuthenticator /></ProtectedRoute>} />
                 <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
                 <Route path="/pair" element={<Pair />} />
                 <Route path="*" element={<NotFound />} />

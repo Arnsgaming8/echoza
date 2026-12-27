@@ -331,9 +331,9 @@ export default function Signup() {
       } catch {}
       resetRecaptcha();
       if ((window.navigator as any).standalone) {
-        window.location.href = '/dashboard';
+        window.location.href = '/welcome';
       } else {
-        navigate('/dashboard');
+        navigate('/welcome');
       }
     } catch {
       setServerError('Connection error. Please try again.');

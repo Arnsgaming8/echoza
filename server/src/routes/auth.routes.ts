@@ -8,8 +8,8 @@ import {
   comparePassword,
   invalidatePasswordChangedAtCache,
   setPasswordResetCode,
-  resetPasswordWithCode,
-  verifyResetCode,
+  verifyPasswordResetProof,
+  resetPasswordWithProof,
   issueSessionForUser,
   getTotpStatus,
   beginTotpSetup,
@@ -409,6 +409,13 @@ router.post('/forgot-password/send-code', authLimiter, async (req: Request, res:
       `SELECT id, username, email, totp_enabled FROM profiles WHERE LOWER(username) = LOWER($1)`,
       [username.trim()],
     );
+    if (profile && profile.email) {
+      const { plainCode } = await setPasswordResetCode(profile.id);
+      const sent = await sendPasswordResetCode(profile.email, profile.username, plainCode);
+      if (!sent) console.error('[Auth] reset code email failed to send');
+      res.json(genericResponse);
+      return;
+    }
     if (profile && profile.totp_enabled) {
       res.json({
         success: true,
@@ -416,11 +423,6 @@ router.post('/forgot-password/send-code', authLimiter, async (req: Request, res:
         message: 'Enter the code from your authenticator app.',
       });
       return;
-    }
-    if (profile && profile.email) {
-      const { plainCode } = await setPasswordResetCode(profile.id);
-      const sent = await sendPasswordResetCode(profile.email, profile.username, plainCode);
-      if (!sent) console.error('[Auth] reset code email failed to send');
     }
     res.json(genericResponse);
   } catch (err: any) {
@@ -449,18 +451,22 @@ router.post('/forgot-password/verify-code', authLimiter, async (req: Request, re
   }
 
   try {
-    const profile = await fetchOne<{ id: string; totp_enabled: boolean }>(
-      `SELECT id, totp_enabled FROM profiles WHERE LOWER(username) = LOWER($1)`,
+    const profile = await fetchOne<{ id: string }>(
+      `SELECT id FROM profiles WHERE LOWER(username) = LOWER($1)`,
       [username.trim()],
     );
-    if (!profile || profile.totp_enabled) {
+    if (!profile) {
       res.status(400).json({ error: 'invalid_or_expired_code' });
       return;
     }
 
     if (verifyOnly) {
-      const ok = await verifyResetCode(profile.id, (code || '').trim());
-      if (!ok) {
+      const proof = await verifyPasswordResetProof(profile.id, (code || '').trim());
+      if (proof === 'locked') {
+        res.status(429).json({ error: 'Too many attempts. Try again later.' });
+        return;
+      }
+      if (proof !== 'ok') {
         res.status(400).json({ error: 'invalid_or_expired_code' });
         return;
       }
@@ -468,8 +474,12 @@ router.post('/forgot-password/verify-code', authLimiter, async (req: Request, re
       return;
     }
 
-    const result = await resetPasswordWithCode(profile.id, code as string, new_password as string);
+    const result = await resetPasswordWithProof(profile.id, code as string, new_password as string);
     if (!result.ok) {
+      if (result.reason === 'locked') {
+        res.status(429).json({ error: 'Too many attempts. Try again later.' });
+        return;
+      }
       res.status(400).json({ error: result.reason === 'invalid_or_expired_code' ? 'Invalid or expired code' : 'Could not reset password' });
       return;
     }
