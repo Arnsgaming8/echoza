@@ -184,8 +184,8 @@ const ActionBtns = styled.div`
   gap: 4px;
 `;
 
-const IconBtn = styled.button<{ $color?: string }>`
-  width: 34px;
+const IconBtn = styled.button<{ $color?: string; $wide?: boolean }>`
+  width: ${({ $wide }) => ($wide ? '72px' : '34px')};
   height: 34px;
   display: flex;
   align-items: center;
@@ -524,7 +524,7 @@ export default function Sidebar({
             </StatusRow>
           </UserInfo>
           <ActionBtns>
-            <IconBtn onClick={onOpenSettings} title="Settings">
+            <IconBtn $wide onClick={onOpenSettings} title="Settings">
               <FiSettings />
             </IconBtn>
             <CloseBtn onClick={onToggleSidebar}>
