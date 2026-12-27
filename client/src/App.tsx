@@ -70,8 +70,8 @@ function AppContent() {
             <Suspense fallback={<LoadingScreen visible />}>
               <Routes>
                 <Route path="/" element={<PublicRoute><Landing /></PublicRoute>} />
-                <Route path="/signup" element={<PublicRoute><Signup /></PublicRoute>} />
-                <Route path="/login" element={<PublicRoute><Login /></PublicRoute>} />
+                <Route path="/signup" element={<Signup />} />
+                <Route path="/login" element={<Login />} />
                 <Route path="/welcome" element={<ProtectedRoute><SignupAuthenticator /></ProtectedRoute>} />
                 <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
                 <Route path="/pair" element={<Pair />} />
