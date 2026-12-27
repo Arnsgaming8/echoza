@@ -242,9 +242,8 @@ export default function Signup() {
   const [serverError, setServerError] = useState('');
   const [loading, setLoading] = useState(false);
   const [passwordFocused, setPasswordFocused] = useState(false);
-  const [justSignedUp, setJustSignedUp] = useState(false);
-  const { login, isAuthenticated } = useAuth();
-  const signedInTarget = justSignedUp ? '/welcome' : '/dashboard';
+  const { login, isAuthenticated, postAuthRedirect } = useAuth();
+  const signedInTarget = postAuthRedirect || '/dashboard';
 
   useEffect(() => {
     loadRecaptcha();
@@ -331,8 +330,7 @@ export default function Signup() {
         resetRecaptcha();
         return;
       }
-      setJustSignedUp(true);
-      login(data.user);
+      login(data.user, '/welcome');
       try {
         localStorage.setItem('echoza-accountCreatedAt', new Date().toISOString());
         localStorage.removeItem('echoza-inactivityBannerDismissed');
