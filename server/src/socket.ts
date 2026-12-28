@@ -141,6 +141,11 @@ function clearPendingCall(a: string, b: string): void {
 }
 
 const recentCallPeers = new Map<string, number>();
+// Last time a 1:1 call between a pair was answered. A second call:answer for
+// the same call (another tab or device that auto-answered the same offer) is
+// not relayed; that socket is told to close its copy of the call instead.
+const answeredCallPeers = new Map<string, number>();
+const DUPLICATE_ANSWER_WINDOW_MS = 5000;
 const RECENT_CALL_TTL_MS = 2 * 60 * 60 * 1000;
 function markRecentCall(a: string, b: string): void {
   const now = Date.now();
@@ -1430,6 +1435,7 @@ export function setupSocket(io: SocketServer): void {
       markRecentCall(userId, receiverId);
       clearPendingCall(userId, receiverId);
       const key = pendingCallKey(userId, receiverId);
+      answeredCallPeers.delete(key);
       const t = setTimeout(() => {
         pendingCallTimers.delete(key);
         pendingIncomingCalls.delete(receiverId);
@@ -1461,10 +1467,33 @@ export function setupSocket(io: SocketServer): void {
         allowed = incoming?.callerId === receiverId || hasRecentCall(userId, receiverId);
       }
       if (!allowed) return;
+      if (!groupId) {
+        const pairKey = pendingCallKey(userId, receiverId);
+        const lastAnsweredAt = answeredCallPeers.get(pairKey) || 0;
+        if (Date.now() - lastAnsweredAt < DUPLICATE_ANSWER_WINDOW_MS) {
+          // Another tab or device of this user already answered this call.
+          // Do not relay a second answer; tell this socket to close its call UI.
+          socket.emit('call:answered', { callerId: receiverId, duplicate: true });
+          return;
+        }
+        answeredCallPeers.set(pairKey, Date.now());
+        if (answeredCallPeers.size > 5000) {
+          const now = Date.now();
+          for (const [k, t] of answeredCallPeers) {
+            if (now - t > DUPLICATE_ANSWER_WINDOW_MS) answeredCallPeers.delete(k);
+          }
+        }
+      }
       markRecentCall(userId, receiverId);
       clearPendingCall(userId, receiverId);
       emitToUser(io, receiverId, 'call:answer', {
         from: userId, sdp,
+        ...(groupId ? { groupId } : {}),
+      });
+      // Other tabs or devices of the user who answered must stop ringing. If
+      // they keep ringing, their 60s timeout sends call:end and drops the call.
+      emitToUserExcept(io, userId, socket.id, 'call:answered', {
+        callerId: receiverId,
         ...(groupId ? { groupId } : {}),
       });
     });
@@ -1513,8 +1542,14 @@ export function setupSocket(io: SocketServer): void {
       if (!isValidUuid(receiverId) || receiverId === userId) return;
       if (groupId ? !(await isParticipant(groupId, userId)) : !hasRecentCall(userId, receiverId)) return;
       clearPendingCall(userId, receiverId);
+      if (!groupId) answeredCallPeers.delete(pendingCallKey(userId, receiverId));
       emitToUser(io, receiverId, 'call:end', {
         from: userId,
+        ...(groupId ? { groupId } : {}),
+      });
+      // Let the sender's other tabs and devices drop a matching ring or call UI.
+      emitToUserExcept(io, userId, socket.id, 'call:end', {
+        from: receiverId,
         ...(groupId ? { groupId } : {}),
       });
     });
@@ -1559,6 +1594,7 @@ export function setupSocket(io: SocketServer): void {
       const incoming = pendingIncomingCalls.get(receiverId);
       if (incoming?.callerId !== userId && !hasRecentCall(userId, receiverId)) return;
       clearPendingCall(userId, receiverId);
+      answeredCallPeers.delete(pendingCallKey(userId, receiverId));
       await emitAndPersistCallMissed(io, userId, username, receiverId, type === 'video' ? 'video' : 'audio');
     });
 
