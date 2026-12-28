@@ -1036,13 +1036,16 @@ export function useCall({ socket, contact, user, direction, initialSdp, initialC
         
         const onSocketReconnect = () => {
           const live = pcRef.current;
-          if (live?.localDescription?.sdp) {
-            socket.emit('call:offer', {
-              receiverId: contact.id,
-              type,
-              sdp: live.localDescription.sdp,
-            });
-          }
+          if (!live?.localDescription?.sdp) return;
+          // Only re-send the offer while the call still waits for an answer.
+          // Re-sending after the call connected would ring the other side
+          // again and start a new 60s missed-call timer for a live call.
+          if (live.remoteDescription || live.signalingState !== 'have-local-offer') return;
+          socket.emit('call:offer', {
+            receiverId: contact.id,
+            type,
+            sdp: live.localDescription.sdp,
+          });
         };
         socket.io.on('reconnect', onSocketReconnect);
 

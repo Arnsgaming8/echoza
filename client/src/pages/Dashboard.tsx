@@ -38,6 +38,21 @@ function newClientId(): string {
     : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+let callClaimSeq = 0;
+// The service worker sends the same push message to every window of this
+// account. Windows claim the answer in localStorage; only the last claim wins.
+async function claimIncomingCallAnswer(callerId: string): Promise<boolean> {
+  try {
+    const key = `echoza-call-claim:${callerId}`;
+    const owner = `${Date.now().toString(36)}-${++callClaimSeq}-${Math.random().toString(36).slice(2)}`;
+    localStorage.setItem(key, owner);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    return localStorage.getItem(key) === owner;
+  } catch {
+    return true;
+  }
+}
+
 interface Attachment {
   name: string;
   type: 'image' | 'video' | 'audio' | 'file';
@@ -530,9 +545,34 @@ export default function Dashboard() {
   showVideoCallRef.current = showVideoCall;
   const callContactRef = useRef(callContact);
   callContactRef.current = callContact;
+  // Set when another window or device of this account answered a call. Stops
+  // this window from auto-answering the same call from a push message.
+  const answeredElsewhereRef = useRef<{ callerId: string; at: number } | null>(null);
+
+  // Close the 1:1 call UI and clear every per-call value. Used when the remote
+  // side ends the call and when the local call UI finishes.
+  const resetCallState = useCallback(() => {
+    setPresenceCallActive(false);
+    acceptedCallIdRef.current = null;
+    const peerId = callContactRef.current?.id;
+    if (peerId) {
+      earlyIceCandidatesRef.current[peerId] = [];
+      if (earlyIceCleanupTimersRef.current[peerId]) {
+        clearTimeout(earlyIceCleanupTimersRef.current[peerId]);
+        delete earlyIceCleanupTimersRef.current[peerId];
+      }
+    }
+    setIncomingCandidates([]);
+    setShowAudioCall(false);
+    setShowVideoCall(false);
+    setCallContact(null);
+    setIncomingSdp(undefined);
+  }, []);
 
   const autoAcceptCall = useCallback((caller: { id: string; username: string; avatar: string }, type: 'audio' | 'video', sdp: string, candidates: RTCIceCandidateInit[]) => {
     if (showAudioCallRef.current || showVideoCallRef.current || inGroupCallRef.current) return false;
+    const answeredElsewhere = answeredElsewhereRef.current;
+    if (answeredElsewhere && answeredElsewhere.callerId === caller.id && Date.now() - answeredElsewhere.at < 15000) return false;
     if (incomingCallRef.current && incomingCallRef.current.caller.id !== caller.id) return false;
     acceptedCallIdRef.current = caller.id;
     setCallContact(caller);
@@ -801,16 +841,36 @@ export default function Dashboard() {
       if (event.data.type === 'incoming-call') {
         const { callType, callerId, callerUsername } = event.data;
         if (!callerId) return;
-        const live = incomingCallRef.current;
-        if (live && live.caller.id === callerId && (callType === 'video' ? live.type === 'video' : true)) {
-          handleAcceptCallRef.current();
+        // This window already has the call with that caller open. Do not
+        // answer the same call twice or show an ended toast for a live call.
+        if ((showAudioCallRef.current || showVideoCallRef.current) && callContactRef.current?.id === callerId) {
           return;
         }
-        fetch(apiUrl('/api/calls/pending'), { credentials: 'same-origin' })
-          .then(r => (r && r.ok ? r.json() : null))
-          .then(p => {
+        const answeredElsewhere = answeredElsewhereRef.current;
+        if (answeredElsewhere && answeredElsewhere.callerId === callerId && Date.now() - answeredElsewhere.at < 15000) {
+          return;
+        }
+        void (async () => {
+          // Every window of this account gets the same push message. Only one
+          // window wins the claim and answers the call.
+          const claimed = await claimIncomingCallAnswer(callerId);
+          if (!claimed) return;
+          // Another window may have answered while this one waited.
+          if (showAudioCallRef.current || showVideoCallRef.current || inGroupCallRef.current) return;
+          const answered = answeredElsewhereRef.current;
+          if (answered && answered.callerId === callerId && Date.now() - answered.at < 15000) return;
+          const live = incomingCallRef.current;
+          if (live && live.caller.id === callerId && (callType === 'video' ? live.type === 'video' : true)) {
+            handleAcceptCallRef.current();
+            return;
+          }
+          try {
+            const r = await fetch(apiUrl('/api/calls/pending'), { credentials: 'same-origin' });
+            const p = r && r.ok ? await r.json() : null;
             if (!p || p.callerId !== callerId || !p.sdp) {
-              setCallEndedToast(true);
+              if (!showAudioCallRef.current && !showVideoCallRef.current && !inGroupCallRef.current) {
+                setCallEndedToast(true);
+              }
               return;
             }
             autoAcceptCall(
@@ -819,8 +879,8 @@ export default function Dashboard() {
               p.sdp,
               p.candidates || [],
             );
-          })
-          .catch(() => {});
+          } catch {}
+        })();
         return;
       }
     };
@@ -1280,14 +1340,46 @@ export default function Dashboard() {
       }
     });
 
-    socket.on('call:end', ({ from }: { from: string }) => {
-      if (inGroupCallRef.current) {
-        if (incomingGroupCallRef.current?.initiator.id === from) {
+    // Another window or device of this account answered a call that is still
+    // ringing here, or answered a call this window also answered by mistake.
+    // Drop the ring without calling the peer back.
+    socket.on('call:answered', ({ callerId, groupId, duplicate }: { callerId: string; groupId?: string; duplicate?: boolean }) => {
+      if (groupId) {
+        const groupRing = incomingGroupCallRef.current;
+        if (groupRing && groupRing.groupId === groupId && groupRing.initiator.id === callerId) {
           incomingGroupCallRef.current = null;
           setIncomingGroupCall(null);
         }
         return;
       }
+      answeredElsewhereRef.current = { callerId, at: Date.now() };
+      if (incomingCallRef.current?.caller.id === callerId) {
+        earlyIceCandidatesRef.current[callerId] = [];
+        if (earlyIceCleanupTimersRef.current[callerId]) {
+          clearTimeout(earlyIceCleanupTimersRef.current[callerId]);
+          delete earlyIceCleanupTimersRef.current[callerId];
+        }
+        incomingCallRef.current = null;
+        setIncomingCall(null);
+        setIncomingCandidates([]);
+      }
+      // Two windows auto-answered the same call. The other window owns the
+      // live call, so close this copy without sending call:end to the caller.
+      if (duplicate && (showAudioCallRef.current || showVideoCallRef.current) && callContactRef.current?.id === callerId) {
+        resetCallState();
+      }
+    });
+
+    socket.on('call:end', ({ from, groupId }: { from: string; groupId?: string }) => {
+      if (incomingGroupCallRef.current
+          && incomingGroupCallRef.current.initiator.id === from
+          && (!groupId || groupId === incomingGroupCallRef.current.groupId)) {
+        incomingGroupCallRef.current = null;
+        setIncomingGroupCall(null);
+      }
+      if (inGroupCallRef.current) return;
+      // Group call signalling must not touch the 1:1 call state.
+      if (groupId) return;
       earlyIceCandidatesRef.current[from] = [];
       if (earlyIceCleanupTimersRef.current[from]) {
         clearTimeout(earlyIceCleanupTimersRef.current[from]);
@@ -1299,13 +1391,9 @@ export default function Dashboard() {
         setIncomingCall(null);
         setIncomingCandidates([]);
       }
-      if (showAudioCallRef.current || showVideoCallRef.current) {
-        if (callContactRef.current?.id === from || activeConvRef.current?.contact?.id === from) {
-          setPresenceCallActive(false);
-          setShowAudioCall(false);
-          setShowVideoCall(false);
-          setCallContact(null);
-        }
+      const activePeerId = callContactRef.current?.id ?? activeConvRef.current?.contact?.id;
+      if ((showAudioCallRef.current || showVideoCallRef.current) && activePeerId === from) {
+        resetCallState();
       }
     });
 
@@ -1334,6 +1422,7 @@ export default function Dashboard() {
       socket.off('call:offer');
       socket.off('call:group-left');
       socket.off('call:ice-candidate', onEarlyIceCandidate);
+      socket.off('call:answered');
       socket.off('call:end');
       socket.off('profile:updateResult');
     };
@@ -2085,21 +2174,7 @@ export default function Dashboard() {
       {showAudioCall && (activeConv?.contact || callContact) && (
         <AudioCallUI
           contact={callContact || activeConv!.contact!}
-          onEnd={() => {
-            setPresenceCallActive(false);
-            if (callContactRef.current?.id) {
-              acceptedCallIdRef.current = null;
-              earlyIceCandidatesRef.current[callContactRef.current.id] = [];
-              if (earlyIceCleanupTimersRef.current[callContactRef.current.id]) {
-                clearTimeout(earlyIceCleanupTimersRef.current[callContactRef.current.id]);
-                delete earlyIceCleanupTimersRef.current[callContactRef.current.id];
-              }
-            }
-            setIncomingCandidates([]);
-            setShowAudioCall(false);
-            setCallContact(null);
-            setIncomingSdp(undefined);
-          }}
+          onEnd={resetCallState}
           socket={socket}
           user={user}
           direction={incomingSdp ? 'incoming' : 'outgoing'}
@@ -2111,21 +2186,7 @@ export default function Dashboard() {
       {showVideoCall && (activeConv?.contact || callContact) && (
         <VideoCallUI
           contact={callContact || activeConv!.contact!}
-          onEnd={() => {
-            setPresenceCallActive(false);
-            if (callContactRef.current?.id) {
-              acceptedCallIdRef.current = null;
-              earlyIceCandidatesRef.current[callContactRef.current.id] = [];
-              if (earlyIceCleanupTimersRef.current[callContactRef.current.id]) {
-                clearTimeout(earlyIceCleanupTimersRef.current[callContactRef.current.id]);
-                delete earlyIceCleanupTimersRef.current[callContactRef.current.id];
-              }
-            }
-            setIncomingCandidates([]);
-            setShowVideoCall(false);
-            setCallContact(null);
-            setIncomingSdp(undefined);
-          }}
+          onEnd={resetCallState}
           socket={socket}
           user={user}
           direction={incomingSdp ? 'incoming' : 'outgoing'}
